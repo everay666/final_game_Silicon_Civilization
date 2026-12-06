@@ -1,0 +1,66 @@
+{
+  "passed": true,
+  "checks": [
+    {
+      "name": "时钟、暂停、变速与重置",
+      "passed": true,
+      "detail": "0.05 秒固定步；暂停 10 秒不推进；0.5×/2×、回原位、新 ID 均正确",
+      "elapsed_seconds": 0.0
+    },
+    {
+      "name": "默认世界及局部观察",
+      "passed": true,
+      "detail": "12 智能体、6 资源点、4 草食动物；观察隔离，采集有真实事件",
+      "elapsed_seconds": 0.008
+    },
+    {
+      "name": "取水、赠送与资源账本",
+      "passed": true,
+      "detail": "取水、赠送、生存消耗均入账；水与食物账差 < 1e−6",
+      "elapsed_seconds": 0.001
+    },
+    {
+      "name": "消息投递、隔离与限频",
+      "passed": true,
+      "detail": "定向投递、消息与物理状态隔离、按模拟时间限频",
+      "elapsed_seconds": 0.001
+    },
+    {
+      "name": "旱灾降再生并恢复",
+      "passed": true,
+      "detail": "干预期间水源再生 .6→.2，结束自动恢复；禁止同类重叠",
+      "elapsed_seconds": 0.002
+    },
+    {
+      "name": "同时事件、死亡与遗留",
+      "passed": true,
+      "detail": "同 tick 双方动作均可结算；双死亡分别记录且遗留不重复",
+      "elapsed_seconds": 0.001
+    },
+    {
+      "name": "联盟、配额、表决与违规记录",
+      "passed": true,
+      "detail": "成立盟约→模拟时间表决→配额落实到实物取水；主动违规可见，虚假证据不接受",
+      "elapsed_seconds": 0.039
+    },
+    {
+      "name": "无配额、固定与阈值的真实差异",
+      "passed": true,
+      "detail": "同一资源条件下，无配额不限量、固定模式保持 4、阈值模式在议事点自动调至 8",
+      "elapsed_seconds": 0.098
+    },
+    {
+      "name": "异步决策隔离、回放与导出记录",
+      "passed": true,
+      "detail": "慢适配器不阻塞模拟；暂停时缓存、恢复后应用；事件和旧局回放可查询",
+      "elapsed_seconds": 0.083
+    },
+    {
+      "name": "整场无界面运行与确定性复现",
+      "passed": true,
+      "detail": "无前端、无模型运行至 600 模拟秒；预设旱灾、账本和同种子结果一致",
+      "elapsed_seconds": 0.853
+    }
+  ],
+  "scope": "易天瑞负责的权威后端；正式前端、真实 LLM 策略和科研结论不在本次验收范围。"
+}

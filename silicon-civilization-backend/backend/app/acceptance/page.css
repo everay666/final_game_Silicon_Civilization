@@ -1,0 +1,20 @@
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#173a38;--muted:#4a635e;--line:#c2d3ce;--accent:#155b4f;--bg:#eaf0ec}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:24px}
+h1,h2,h3,p{margin:0 0 8px}h1{font-size:clamp(1.65rem,4vw,2.35rem)}h2{font-size:1.22rem}h3{font-size:1rem;margin-top:12px}
+.masthead{margin-bottom:16px}.eyebrow{color:var(--accent);font-weight:700;letter-spacing:.1em;font-size:.76rem}
+.layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(300px,.85fr);gap:16px}
+.panel{min-width:0;padding:16px;background:white;border:1px solid var(--line);border-radius:12px}
+.acceptance{margin-bottom:16px}.section-head,.toolbar,.legend{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.section-head{justify-content:space-between}.section-head h2,.section-head p{margin-bottom:4px}.toolbar,.legend{margin:10px 0}
+button,select,input[type=number]{font:inherit;border:1px solid #839f95;background:white;color:var(--ink);border-radius:6px;padding:5px 9px}input[type=number]{width:7em}
+button:not(:disabled),summary{cursor:pointer}button.primary{background:var(--accent);color:white;font-weight:700}button:disabled,select:disabled{opacity:.5}
+input[type=checkbox]{accent-color:var(--accent)}.check-option{display:block;margin-top:8px}
+svg#map{display:block;width:100%;max-height:565px;border:1px solid var(--line);border-radius:8px;background:#f5f9f6}
+output{display:block;margin:8px 0;overflow-wrap:anywhere}li{margin:4px 0}.pass{color:#176442}.fail{color:#a32530}.note{color:var(--muted)}
+code,li{overflow-wrap:anywhere}.check-list,.data-list{padding-inline-start:1.55em;margin:4px 0}.data-list{font-variant-numeric:tabular-nums}
+#positions{max-height:235px;overflow:auto}.plant{color:#387945}.water{color:#17679a}.animal{color:#935021}.loot{color:#804994}
+pre{background:#f4f8f5;border:1px solid var(--line);border-radius:6px;padding:8px;max-height:260px;overflow:auto;white-space:pre-wrap}
+footer{margin-top:16px}
+@media(max-width:760px){.layout{grid-template-columns:1fr}main{padding:12px}}
