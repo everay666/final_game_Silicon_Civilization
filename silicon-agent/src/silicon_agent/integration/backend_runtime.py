@@ -1,0 +1,263 @@
+"""Optional, manual-only API over the application's existing service/PolicyBridge.
+
+No world access, simulation worker, autonomous policy, or strategy scheduler lives
+here. The small observer only cancels this module's work on run replacement,
+FINISHED, close or its own failure. PAUSED results retain the original bridge's
+queue-and-resume semantics; eligibility checks never decide cancellation.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict, deque
+from contextlib import asynccontextmanager, suppress
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Annotated, Any
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..contracts.base import Identifier
+from ..contracts.decisions import GovernancePayload
+from ..contracts.mock import MockStep
+from ..policies.mock import MockPolicy
+from .engine import EngineAdapter
+
+
+class StepRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    run_id: Identifier
+    agent_id: Identifier
+    request_id: Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")]
+    payload: GovernancePayload
+    ttl_ticks: Annotated[int, Field(strict=True, ge=1, le=1200)] = 200
+
+
+def _error(code: str, message: str, status: int = 409) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+@dataclass
+class _Entry:
+    body: dict[str, Any]
+    bridge_task: asyncio.Task
+    result_task: asyncio.Task | None = None
+
+
+class ManualRuntime:
+    CACHE_LIMIT = 256
+    RECENT_LIMIT = 32
+
+    def __init__(self, service: Any, bridge: Any):
+        self.service = service
+        self.bridge = bridge
+        self._run_id = service.snapshot["run_id"]
+        self._generation = 0
+        self._cache: OrderedDict[str, _Entry] = OrderedDict()
+        self._recent: deque[dict] = deque(maxlen=self.RECENT_LIMIT)
+        self._owned: set[asyncio.Task] = set()
+        self._collectors: set[asyncio.Task] = set()
+        self._closed = False
+        self._failure: str | None = None
+        self._observer: asyncio.Task | None = None
+
+    def start(self) -> None:
+        if self._observer is not None or self._closed:
+            raise RuntimeError("manual runtime cannot be started twice")
+        self._observer = asyncio.create_task(self._observe(), name="manual-mock-run-observer")
+
+    def _reason(self, state: dict) -> str | None:
+        if self._closed:
+            return "runtime_closed"
+        if self._failure:
+            return "runtime_failure"
+        if state.get("scenario") != "full":
+            return "requires_full_scenario"
+        if state.get("reference_groups") is not False:
+            return "reference_groups_must_be_false"
+        if state.get("status") != "RUNNING":
+            return "requires_running_status"
+        if state.get("quota_mode") != "negotiated":
+            return "requires_negotiated_mode"
+        if state["tick_id"] >= state["end_tick"]:
+            return "run_has_ended"
+        return None
+
+    def _cancel_owned(self) -> None:
+        for task in tuple(self._owned):
+            if not task.done():
+                task.cancel()
+
+    def _refresh(self) -> dict:
+        state = self.service.snapshot
+        if state["run_id"] != self._run_id:
+            self._generation += 1
+            self._run_id = state["run_id"]
+            self._cache.clear()
+            self._recent.clear()
+            self._cancel_owned()
+        elif state.get("status") == "FINISHED" or self._closed or self._failure:
+            # Do not reuse the admission gate here: PAUSED rejects NEW work but
+            # the original bridge/service must still queue existing results.
+            self._cancel_owned()
+        return state
+
+    async def _observe(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(0.1)
+                self._refresh()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Runtime faults are visible, but must never kill the original worker.
+            self._failure = type(exc).__name__
+            self._cancel_owned()
+
+    def status(self) -> dict:
+        state = self._refresh()
+        reason = self._reason(state)
+        return {
+            "installed": True, "mode": "week1-manual-mock", "automatic": False,
+            "model": False, "run_id": state["run_id"], "eligible": reason is None,
+            "reason": reason, "allowed_actions": ["apply", "accept", "join", "vote"],
+            "recent_results": deepcopy(list(self._recent)),
+            "status": state["status"], "reference_groups": state.get("reference_groups"),
+            "budgets": {"concurrency": self.bridge.concurrency, "per_run": self.bridge.per_run,
+                        "timeout_seconds": self.bridge.timeout, "request_cache": self.CACHE_LIMIT,
+                        "recent_results": self.RECENT_LIMIT},
+            **({"runtime_error": self._failure} if self._failure else {}),
+        }
+
+    def _collector_done(self, task: asyncio.Task) -> None:
+        self._collectors.discard(task)
+        # A disconnected HTTP caller must not leave an unobserved exception.
+        if not task.cancelled():
+            task.exception()
+
+    async def _collect(self, body: StepRequest, task: asyncio.Task, generation: int) -> dict:
+        try:
+            try:
+                result = await task
+            except asyncio.CancelledError:
+                raise _error("step_cancelled", "Run replaced/finished or the integration closed/failed") from None
+            except Exception as exc:
+                raise _error("bridge_execution_failed", type(exc).__name__, 502) from exc
+            state = self._refresh()
+            if generation != self._generation or body.run_id != state["run_id"]:
+                raise _error("stale_run", "The step completed for a previous run")
+            if not isinstance(result, dict):
+                raise _error("invalid_bridge_result", "PolicyBridge did not return a result dictionary", 502)
+            response = {"type": "mock_step_result", "run_id": body.run_id,
+                        "agent_id": body.agent_id, "request_id": body.request_id, "result": result}
+            self._recent.append(deepcopy(response))
+            return response
+        except HTTPException as exc:
+            # Keep errors observable through status even after a client disconnect.
+            if generation == self._generation:
+                self._recent.append({"type": "mock_step_error", "run_id": body.run_id,
+                                     "agent_id": body.agent_id, "request_id": body.request_id,
+                                     "http_status": exc.status_code, "error": deepcopy(exc.detail)})
+            raise
+        finally:
+            self._owned.discard(task)
+
+    async def step(self, body: StepRequest) -> dict:
+        # No await until cache registration: concurrent identical HTTP requests
+        # share exactly one schedule() call, bridge budget debit and collector.
+        state = self._refresh()
+        if body.run_id != state["run_id"]:
+            raise _error("stale_run", "The requested run is no longer active")
+        canonical = body.model_dump(mode="json")
+        entry = self._cache.get(body.request_id)
+        if entry is not None:
+            if entry.body != canonical:
+                raise _error("request_id_reused", "request_id was already used with a different body")
+            assert entry.result_task is not None
+            return deepcopy(await asyncio.shield(entry.result_task))
+        # Deduplication precedes NEW-work admission, so pause/finish retries
+        # retain the original result. The bounded per-run retention window is
+        # CACHE_LIMIT requests; only completed entries can be evicted. Default
+        # bridge per_run=100 is below this module's default 256-entry window.
+        reason = self._reason(state)
+        if reason is not None:
+            raise _error(reason, "Manual steps require a running full negotiated run without reference groups")
+        if len(self._cache) >= self.CACHE_LIMIT:
+            oldest = next((key for key, value in self._cache.items()
+                           if value.result_task is not None and value.result_task.done()), None)
+            if oldest is None:
+                raise _error("request_cache_full", "All bounded request cache entries are still pending")
+            self._cache.pop(oldest)
+        adapter = EngineAdapter(MockPolicy((MockStep(run_id=body.run_id, agent_id=body.agent_id,
+                                                    payload=body.payload),)))
+        ttl = min(body.ttl_ticks, state["end_tick"] - state["tick_id"])
+        try:
+            # schedule obtains only service.observation(run_id, agent_id) and
+            # sends the adapter result back through its existing authority seam.
+            task = self.bridge.schedule(body.agent_id, adapter.governance_adapter, ttl_ticks=ttl)
+        except ValueError as exc:
+            raise _error("bridge_gate", str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            # Backend ControlError remains handled by its existing API handler.
+            if hasattr(exc, "status") and hasattr(exc, "code"):
+                raise
+            raise _error("bridge_schedule_failed", type(exc).__name__, 502) from exc
+        if task is None:
+            raise _error("bridge_gate", "PolicyBridge concurrency, per-agent or per-run budget denied the step")
+        entry = _Entry(canonical, task)
+        self._owned.add(task)
+        entry.result_task = asyncio.create_task(self._collect(body, task, self._generation),
+                                                name=f"manual-mock-result-{body.request_id}")
+        self._cache[body.request_id] = entry
+        self._collectors.add(entry.result_task)
+        entry.result_task.add_done_callback(self._collector_done)
+        return deepcopy(await asyncio.shield(entry.result_task))
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._observer is not None:
+            self._observer.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._observer
+        self._cancel_owned()
+        if self._collectors:
+            await asyncio.gather(*tuple(self._collectors), return_exceptions=True)
+
+
+def install(app: Any) -> None:
+    """Synchronously install once; enter AFTER the original lifespan's startup.
+
+    Composition errors intentionally propagate. Shutdown only cancels/collects
+    our work, then the original context closes its own bridge and worker.
+    """
+    if getattr(app.state, "agent_integration_installed", False):
+        return
+    original = app.router.lifespan_context
+    router = APIRouter(prefix="/api/agent-integration", tags=["agent-integration"])
+
+    @router.get("/status")
+    async def status(request: Request):
+        return request.app.state.agent_integration_runtime.status()
+
+    @router.post("/steps")
+    async def steps(body: StepRequest, request: Request):
+        return await request.app.state.agent_integration_runtime.step(body)
+
+    @asynccontextmanager
+    async def lifespan(application):
+        async with original(application) as state:
+            runtime = ManualRuntime(application.state.service, application.state.policy_bridge)
+            application.state.agent_integration_runtime = runtime
+            runtime.start()
+            try:
+                yield state
+            finally:
+                await runtime.close()
+
+    app.include_router(router)
+    app.router.lifespan_context = lifespan
+    app.state.agent_integration_installed = True

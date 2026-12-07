@@ -1,0 +1,9 @@
+{
+  "name": "silicon-agent-integration-check-tools",
+  "private": true,
+  "description": "Isolated integration verification tools; not frontend runtime dependencies",
+  "dependencies": {
+    "npm": "10.9.4",
+    "playwright-core": "1.57.0"
+  }
+}

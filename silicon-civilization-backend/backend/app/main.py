@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager, suppress
+from importlib.util import find_spec
 from pathlib import Path
 from time import monotonic_ns
 from typing import Annotated, Any, Literal
@@ -214,6 +215,12 @@ def create_app(now_ns=monotonic_ns, starting_config=None) -> FastAPI:
             reader.cancel()
             with suppress(asyncio.CancelledError):
                 await reader
+
+    # Optional teammate integration: preserve this service and its original entrypoint.
+    # Only an absent package is skipped; broken installed integrations must fail visibly.
+    if find_spec("silicon_agent") is not None:
+        from silicon_agent.integration.backend_runtime import install
+        install(app)
 
     return app
 

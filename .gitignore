@@ -1,0 +1,35 @@
+# Local Python environments and generated metadata
+.venv/
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# JavaScript dependencies, caches, and build output
+node_modules/
+.pnpm-store/
+.store/
+.vite/
+dist/
+build/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local verification, exports, and temporary artifacts
+.artifacts/
+outputs/
+
+# Real environment files stay local; commit placeholder examples only
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db

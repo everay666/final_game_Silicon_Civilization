@@ -1,0 +1,15 @@
+.venv/
+.venv311/
+pytest-cache-files-*/
+.validation-deps/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.env
+outputs/
+.artifacts/
+node_modules/
+tools/node-tooling/.store/

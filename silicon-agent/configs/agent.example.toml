@@ -1,0 +1,28 @@
+# 仍为部分配置模板，没有加载器；W01模块可由Python接口调用。
+# 下面仅列原方案给出的候选初始限制，不表示预算/重试功能已经实现。
+contract_version = "backend-week1-v1"
+implementation_status = "week01_backend_adapted"
+mode = "mock"
+llm_enabled = false
+api_key_env = "SILICON_LLM_API_KEY"
+# provider/model/base_url 未指定；对接前请向用户确认。
+
+[limits]
+max_concurrency = 2
+max_requests_per_run = 100
+max_output_tokens = 300
+timeout_wall_seconds = 15.0
+max_retries = 1
+
+[unresolved_rules]
+# TOML不支持null；所有未决键故意省略，不存在自动默认。
+# 与AgentModuleConfig对应的字段仍必须在正式加载前经确认提供。
+# Week1投票分母沿用后端：存活合格成员严格过半；不在本模块计票。
+# Week1成员变化与计票资格由后端治理实现。
+# quota_effective_time = <待确认>
+# violation_consequences = <待确认>
+# retryable_errors = <待确认>
+# retry_budget_accounting = <待确认>
+# 现有PolicyBridge/Service负责暂停延迟接收；未来模型策略仍待确认。
+# batch_llm_timing = <待确认>
+# knowledge_propagation = <待确认>
