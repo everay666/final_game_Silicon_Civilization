@@ -122,6 +122,9 @@ def _apply_policy(world, policy: Callable[[dict], Any]) -> None:
                     world.governance.submit(world, agent.id, payload)
                 elif channel == "physical":
                     submit_action(world, agent.id, payload)
+                elif channel == "message":
+                    from ..engine.messages import send_message
+                    send_message(world, agent.id, payload)
                 else:
                     raise ValueError(f"unknown decision channel: {channel}")
             except (ValueError, KeyError) as exc:
