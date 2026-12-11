@@ -75,14 +75,15 @@ def _event_kind(event: dict[str, Any]) -> str:
 
 def compute_metrics(world, events: list[dict[str, Any]], series: list[dict[str, Any]],
                     llm_records: list[dict[str, Any]], dropped_events: int,
-                    config=None) -> RunMetrics:
+                    config=None, alliance_durations: list[float] | None = None,
+                    llm_prices: dict[str, float] | None = None) -> RunMetrics:
     survival = _survival(world, events, series)
     fairness = _fairness(world)
-    alliance = _alliance(world, events, series)
+    alliance = _alliance(world, events, series, alliance_durations or [])
     conflict = _conflict(world, events)
     compliance = _compliance(world, events)
     ledger = reconcile_ledger(world)
-    llm = _llm_usage(llm_records)
+    llm = _llm_usage(llm_records, llm_prices or {})
     predator = any(a.kind == "predator" for a in world.animals.values())
     reference_groups = getattr(config, "reference_groups", True)
     scenario = getattr(config, "scenario", "full")
@@ -147,8 +148,10 @@ def _fairness(world) -> FairnessMetrics:
     )
 
 
-def _alliance(world, events: list[dict[str, Any]], series: list[dict[str, Any]]) -> AllianceMetrics:
+def _alliance(world, events: list[dict[str, Any]], series: list[dict[str, Any]],
+              durations: list[float]) -> AllianceMetrics:
     formed = sum(1 for e in events if _event_kind(e) == "alliance_created")
+    dissolved = sum(1 for e in events if _event_kind(e) == "alliance_dissolved")
     max_size = 0
     for row in series:
         sizes = row.get("alliance_sizes") or []
@@ -168,12 +171,18 @@ def _alliance(world, events: list[dict[str, Any]], series: list[dict[str, Any]])
     alliance_person_ticks = sum(int(row.get("alliance_alive", 0)) for row in series)
     coverage = (alliance_person_ticks / total_person_ticks) if total_person_ticks else None
 
+    avg_duration = (sum(durations) / len(durations)) if durations else None
+    max_duration = max(durations) if durations else None
+
     return AllianceMetrics(
         alliances_formed=formed,
+        alliances_dissolved=dissolved,
         max_alliance_size=max_size,
         alliance_person_ticks=alliance_person_ticks,
         total_person_ticks=total_person_ticks,
         alliance_coverage_ratio=coverage,
+        avg_duration_seconds=avg_duration,
+        max_duration_seconds=max_duration,
         members_removed=len(removed),
         expulsions=expulsions,
         amendments=amendments,
@@ -237,18 +246,26 @@ def _compliance(world, events: list[dict[str, Any]]) -> ComplianceMetrics:
     )
 
 
-def _llm_usage(records: list[dict[str, Any]]) -> LLMUsageMetrics:
+def _llm_usage(records: list[dict[str, Any]], prices: dict[str, float]) -> LLMUsageMetrics:
     def _sum_int(field: str) -> int | None:
         values = [r.get(field) for r in records]
         if any(v is None for v in values):
             return None
         return sum(int(v) for v in values)
 
+    input_tokens = _sum_int("input_tokens")
+    output_tokens = _sum_int("output_tokens")
+    # 单价按每 1K token 计；未配置价格时成本记 0，不臆造计费口径。
+    price_in = float(prices.get("input_per_1k", 0.0))
+    price_out = float(prices.get("output_per_1k", 0.0))
+    estimated_cost = ((input_tokens or 0) / 1000.0 * price_in
+                      + (output_tokens or 0) / 1000.0 * price_out)
     return LLMUsageMetrics(
         requests=len(records),
-        input_tokens=_sum_int("input_tokens"),
-        output_tokens=_sum_int("output_tokens"),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
         late=sum(1 for r in records if r.get("accepted_at_sim_time") is None),
         failed=sum(1 for r in records if r.get("error_code") is not None),
         fallback=sum(1 for r in records if r.get("fallback_reason") is not None),
+        estimated_cost=estimated_cost,
     )
