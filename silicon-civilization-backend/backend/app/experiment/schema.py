@@ -112,10 +112,13 @@ class FairnessMetrics:
 @dataclass
 class AllianceMetrics:
     alliances_formed: int
+    alliances_dissolved: int
     max_alliance_size: int
     alliance_person_ticks: float
     total_person_ticks: float
     alliance_coverage_ratio: float | None
+    avg_duration_seconds: float | None
+    max_duration_seconds: float | None
     members_removed: int
     expulsions: int
     amendments: int
@@ -165,6 +168,7 @@ class LLMUsageMetrics:
     late: int
     failed: int
     fallback: int
+    estimated_cost: float
 
 
 @dataclass

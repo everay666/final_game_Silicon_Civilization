@@ -76,7 +76,8 @@ class BatchResult:
 
 def run_single(spec: ExperimentSpec, seed: int, output_dir: str | Path, *,
                end_tick: int | None = None,
-               policy: Callable[[dict], Any] | None = None) -> dict[str, Any]:
+               policy: Callable[[dict], Any] | None = None,
+               llm_prices: dict[str, float] | None = None) -> dict[str, Any]:
     """跑单场运行并落盘 config/events/metrics/summary。
 
     返回 ``{status, run_id, summary, metrics, error}``；异常不向上抛出，
@@ -86,7 +87,7 @@ def run_single(spec: ExperimentSpec, seed: int, output_dir: str | Path, *,
     run_dir = Path(output_dir) / "runs" / run_id
     config = spec.make_config(seed)
     end_tick = end_tick or 12000
-    recorder = RunRecorder(config, run_dir)
+    recorder = RunRecorder(config, run_dir, llm_prices=llm_prices)
     result: dict[str, Any] = {"status": "ok", "run_id": run_id, "summary": None,
                               "metrics": None, "error": None}
     try:
@@ -134,7 +135,8 @@ def _apply_policy(world, policy: Callable[[dict], Any]) -> None:
 
 def run_batch(specs: list[ExperimentSpec], output_dir: str | Path, *,
               end_tick: int | None = None,
-              policy: Callable[[dict], Any] | None = None) -> BatchResult:
+              policy: Callable[[dict], Any] | None = None,
+              llm_prices: dict[str, float] | None = None) -> BatchResult:
     """按配置 × 种子跑整批，写 summary.csv、failure_summary.json、comparison.json。"""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -142,7 +144,8 @@ def run_batch(specs: list[ExperimentSpec], output_dir: str | Path, *,
 
     for spec in specs:
         for seed in spec.seeds:
-            batch.runs.append(run_single(spec, seed, out, end_tick=end_tick, policy=policy))
+            batch.runs.append(run_single(spec, seed, out, end_tick=end_tick,
+                                         policy=policy, llm_prices=llm_prices))
 
     _write_summary_csv(out, batch.runs)
     _write_failure_summary(out, batch.runs)
@@ -153,10 +156,12 @@ def run_batch(specs: list[ExperimentSpec], output_dir: str | Path, *,
 
 def compare_modes(modes: tuple[str, ...], seeds: tuple[int, ...], output_dir: str | Path, *,
                   end_tick: int | None = None, plot: bool = False,
-                  policy: Callable[[dict], Any] | None = None) -> BatchResult:
+                  policy: Callable[[dict], Any] | None = None,
+                  llm_prices: dict[str, float] | None = None) -> BatchResult:
     """命令行对照入口：固定背景，比较规则档位在多种子下的主指标分布。"""
     specs = baseline_specs(modes, seeds)
-    batch = run_batch(specs, output_dir, end_tick=end_tick, policy=policy)
+    batch = run_batch(specs, output_dir, end_tick=end_tick, policy=policy,
+                      llm_prices=llm_prices)
     if plot:
         from .plots import render_batch_plots
         render_batch_plots(batch, Path(output_dir) / "figures")

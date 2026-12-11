@@ -22,7 +22,8 @@ class RunRecorder:
     """单场运行的记录入口，对接引擎 ``step`` 推进循环。"""
 
     def __init__(self, config, output_dir: str | Path, *,
-                 sample_ticks: int = 20, max_events: int = 80_000):
+                 sample_ticks: int = 20, max_events: int = 80_000,
+                 llm_prices: dict[str, float] | None = None):
         if sample_ticks <= 0:
             raise ValueError("sample_ticks must be positive")
         if max_events <= 0:
@@ -31,6 +32,7 @@ class RunRecorder:
         self.output_dir = Path(output_dir)
         self.sample_ticks = sample_ticks
         self.max_events = max_events
+        self.llm_prices = dict(llm_prices or {})
         self.events: list[dict[str, Any]] = []
         self.series: list[dict[str, Any]] = []
         self.llm_records: list[dict[str, Any]] = []
@@ -40,6 +42,8 @@ class RunRecorder:
         self._cum_kills = 0
         self._cum_robberies = 0
         self._last_sample_tick = -sample_ticks
+        self._alliance_founded: dict[str, int] = {}
+        self._alliance_durations: list[float] = []
 
     # ---- 引擎回调 ----
 
@@ -92,8 +96,13 @@ class RunRecorder:
     def finalize(self, world) -> RunMetrics:
         """计算指标、写入 config/events/metrics/summary，并返回指标对象。"""
         self._flush_pending(world)
+        # 仍存续的联盟按到结束时刻计时长；已解散联盟已在 flush 中记录。
+        for alliance_id, founded_tick in self._alliance_founded.items():
+            self._alliance_durations.append((world.tick_id - founded_tick) / 20.0)
         metrics = compute_metrics(world, self.events, self.series,
-                                  self.llm_records, self.dropped_events, self.config)
+                                  self.llm_records, self.dropped_events, self.config,
+                                  alliance_durations=self._alliance_durations,
+                                  llm_prices=self.llm_prices)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._write_json("config.json", asdict(self.config))
         self._write_events_jsonl()
@@ -113,6 +122,13 @@ class RunRecorder:
                 self._cum_kills += 1
             elif kind == "resource_transferred" and str(event.get("action")) == "ROB":
                 self._cum_robberies += 1
+            elif kind == "alliance_created":
+                self._alliance_founded[str(event["alliance_id"])] = int(event["tick_id"])
+            elif kind == "alliance_dissolved":
+                alliance_id = str(event["alliance_id"])
+                founded = self._alliance_founded.pop(alliance_id, None)
+                if founded is not None:
+                    self._alliance_durations.append((int(event["tick_id"]) - founded) / 20.0)
         self._pending.clear()
 
     def _write_json(self, name: str, payload: Any) -> None:
@@ -149,6 +165,9 @@ def summary_row(metrics: RunMetrics | dict[str, Any]) -> dict[str, Any]:
         "gini_food": round(fairness["gini_food"], 6),
         "gini_water": round(fairness["gini_water"], 6),
         "alliance_coverage_ratio": _round(alliance["alliance_coverage_ratio"]),
+        "alliances_dissolved": alliance["alliances_dissolved"],
+        "avg_alliance_duration_s": _round(alliance["avg_duration_seconds"]),
+        "max_alliance_duration_s": _round(alliance["max_duration_seconds"]),
         "amendments": alliance["amendments"],
         "votes_cast": alliance["votes_cast"],
         "vote_participation": _round(alliance["vote_participation"]),
@@ -167,6 +186,7 @@ def summary_row(metrics: RunMetrics | dict[str, Any]) -> dict[str, Any]:
         "llm_output_tokens": llm["output_tokens"],
         "llm_late": llm["late"],
         "llm_failed": llm["failed"],
+        "llm_estimated_cost": round(llm["estimated_cost"], 6),
         "ledger_max_error": ledger_max_error,
         "dropped_events": m["dropped_events"],
     }

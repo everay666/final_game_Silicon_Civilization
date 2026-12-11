@@ -45,6 +45,10 @@ def _build_parser() -> argparse.ArgumentParser:
     single.add_argument("--no-drought", action="store_true")
     single.add_argument("--predator", action="store_true")
     single.add_argument("--no-reference-groups", action="store_true")
+    single.add_argument("--input-price", type=float, default=0.0,
+                        help="每千输入 token 单价，用于成本估计（默认 0）")
+    single.add_argument("--output-price", type=float, default=0.0,
+                         help="每千输出 token 单价，用于成本估计（默认 0）")
 
     compare = sub.add_parser("compare", help="多规则档位 × 多种子对照跑批")
     compare.add_argument("--modes", nargs="+", choices=ALL_MODES, default=list(("none", "fixed", "threshold")))
@@ -52,6 +56,10 @@ def _build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--out", required=True)
     compare.add_argument("--end-tick", type=int, default=None)
     compare.add_argument("--plot", action="store_true", help="生成对照图表")
+    compare.add_argument("--input-price", type=float, default=0.0,
+                          help="每千输入 token 单价，用于成本估计（默认 0）")
+    compare.add_argument("--output-price", type=float, default=0.0,
+                         help="每千输出 token 单价，用于成本估计（默认 0）")
 
     ledger = sub.add_parser("ledger", help="跑一场并打印资源账本核对结果")
     ledger.add_argument("--mode", choices=ALL_MODES, default="threshold")
@@ -70,7 +78,9 @@ def main(argv: list[str] | None = None) -> int:
             drought=not args.no_drought, predator=args.predator,
             reference_groups=not args.no_reference_groups,
         )
-        result = run_single(spec, args.seed, args.out, end_tick=args.end_tick)
+        prices = {"input_per_1k": args.input_price, "output_per_1k": args.output_price}
+        result = run_single(spec, args.seed, args.out, end_tick=args.end_tick,
+                            llm_prices=prices)
         print(json.dumps({"status": result["status"], "run_id": result["run_id"],
                           "summary": result["summary"], "error": result["error"]},
                          ensure_ascii=False, indent=2))
@@ -78,8 +88,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "compare":
         seeds = _parse_seeds(args.seeds)
+        prices = {"input_per_1k": args.input_price, "output_per_1k": args.output_price}
         batch = compare_modes(tuple(args.modes), seeds, args.out,
-                              end_tick=args.end_tick, plot=args.plot)
+                              end_tick=args.end_tick, plot=args.plot, llm_prices=prices)
         print(json.dumps({"output_dir": str(batch.output_dir),
                           "total_runs": len(batch.runs),
                           "failed_runs": len(batch.failed()),

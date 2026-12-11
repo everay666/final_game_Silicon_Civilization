@@ -11,7 +11,7 @@ from pathlib import Path
 from backend.app.engine.full_runner import RunConfig
 from backend.app.engine.simulation import create_world, snapshot, step
 from backend.app.experiment.batch import ExperimentSpec, run_batch, run_single
-from backend.app.experiment.metrics import gini, reconcile_ledger
+from backend.app.experiment.metrics import gini, reconcile_ledger, _llm_usage
 from backend.app.experiment.recorder import RunRecorder, summary_row
 
 
@@ -98,13 +98,46 @@ class ExperimentTest(unittest.TestCase):
         row = summary_row(result["metrics"])
         required = {
             "run_id", "seed", "quota_mode", "alive_at_end", "survival_person_seconds",
-            "gini_food", "gini_water", "alliance_coverage_ratio", "amendments",
+            "gini_food", "gini_water", "alliance_coverage_ratio", "alliances_dissolved",
+            "avg_alliance_duration_s", "max_alliance_duration_s", "amendments",
             "votes_cast", "robbery_attempts", "robbery_successes", "kills",
             "damage_dealt", "harvest_actions", "quota_violations", "compliance_rate",
             "shared_amount", "shortage_events", "animal_deaths", "llm_requests",
-            "ledger_max_error", "dropped_events",
+            "llm_estimated_cost", "ledger_max_error", "dropped_events",
         }
         self.assertTrue(required <= set(row))
+
+    def test_llm_cost_estimation_uses_per_1k_prices(self):
+        records = [
+            {"input_tokens": 1000, "output_tokens": 500},
+            {"input_tokens": 2000, "output_tokens": 1000},
+        ]
+        prices = {"input_per_1k": 0.01, "output_per_1k": 0.03}
+        usage = _llm_usage(records, prices)
+        # 输入 3k × 0.01 + 输出 1.5k × 0.03 = 0.03 + 0.045 = 0.075
+        self.assertAlmostEqual(usage.estimated_cost, 0.075, places=6)
+        self.assertEqual(usage.input_tokens, 3000)
+        self.assertEqual(usage.output_tokens, 1500)
+        # 未配置单价时成本记 0，不臆造计费。
+        self.assertEqual(_llm_usage(records, {}).estimated_cost, 0.0)
+
+    def test_alliance_duration_is_tracked_from_created_to_dissolved(self):
+        config = RunConfig(seed=5, quota_mode="fixed", drought=False)
+        recorder = RunRecorder(config, self.out / "alliance", sample_ticks=20)
+        world = config.create_world("alliance", end_tick=400)
+        recorder.on_step(0, [{"kind": "alliance_created", "alliance_id": "a1",
+                              "tick_id": 0, "sim_time": 0.0, "event_id": "e1",
+                              "run_id": "alliance", "members": []}])
+        for _ in range(200):  # 推进 10 模拟秒（20 tick = 1 秒）
+            step(world)
+        recorder.on_step(world.tick_id, [{"kind": "alliance_dissolved", "alliance_id": "a1",
+                                          "tick_id": world.tick_id, "sim_time": world.sim_time,
+                                          "event_id": "e2", "run_id": "alliance",
+                                          "remaining_members": []}])
+        metrics = recorder.finalize(world)
+        self.assertEqual(metrics.alliance.alliances_dissolved, 1)
+        self.assertAlmostEqual(metrics.alliance.avg_duration_seconds, 10.0, places=4)
+        self.assertAlmostEqual(metrics.alliance.max_duration_seconds, 10.0, places=4)
 
     def test_failure_summary_records_bad_config(self):
         spec = ExperimentSpec(quota_mode="fixed", seeds=(9,))
