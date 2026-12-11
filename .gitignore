@@ -23,6 +23,7 @@ pnpm-debug.log*
 # Local verification, exports, and temporary artifacts
 .artifacts/
 outputs/
+runs/
 
 # Real environment files stay local; commit placeholder examples only
 .env
