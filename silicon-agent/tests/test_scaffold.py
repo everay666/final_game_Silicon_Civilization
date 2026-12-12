@@ -1,6 +1,7 @@
-"""W01实现后的骨架回归：保留W02—W06占位边界，真实W01另行验收。
+"""Approved W01–W06 scope regression; backend animal ownership stays fenced.
 
-只允许明确列出的W01文件含实现；防止为通过测试偷偷启用后续周功能。
+Historical, superseded W1-only assertions must not reject explicitly authorized
+W3–W6 implementations. Unused legacy coordinator signatures remain placeholders.
 """
 import ast
 import importlib
@@ -31,27 +32,24 @@ IMPLEMENTED_WEEK1_FILES = {
 # C12-C14 explicitly authorize this one manual integration module, not W02-W06.
 # Keep every future business entrypoint and every other file under the AST audit.
 APPROVED_MANUAL_INTEGRATION_FILES = {"integration/backend_runtime.py"}
+# C15-C19: explicit Week2 opt-in headless implementation; animal strategy stays backend-owned.
+IMPLEMENTED_WEEK2_FILES = {
+    "policies/survival.py", "policies/personalities.py", "policies/targeting.py",
+    "integration/week2.py",
+}
 
+
+IMPLEMENTED_WEEK36_FILES = {
+    'social/trust.py', 'social/sharing.py', 'social/threat.py', 'social/alliance.py',
+    'social/governance.py', 'social/compliance.py', 'policies/week34.py',
+    'integration/week34.py', 'integration/model_runtime.py', 'telemetry/model_records.py',
+    'llm/config.py', 'llm/facade.py', 'llm/provider.py', 'llm/prompts.py',
+    'llm/parser.py', 'llm/scheduler.py', 'llm/budget.py', 'llm/retry.py',
+    'llm/fallback.py', 'cli.py', '__main__.py',
+}
 
 PENDING_ENTRYPOINTS = (
-    ("policies.survival", "SurvivalPolicy.decide"),
-    ("policies.personalities", "PersonalityPolicy.choose"),
-    ("policies.targeting", "TargetSelector.select"),
     ("animals.policy", "AnimalPolicy.decide"),
-    ("social.trust", "TrustPolicy.update"),
-    ("social.sharing", "SharingPolicy.decide"),
-    ("social.threat", "ThreatPolicy.decide"),
-    ("social.alliance", "AlliancePolicy.decide"),
-    ("social.governance", "GovernancePolicy.decide"),
-    ("social.compliance", "CompliancePolicy.decide"),
-    ("llm.prompts", "PromptBuilder.build"),
-    ("llm.parser", "ResponseParser.parse"),
-    ("llm.provider", "SDKProvider.generate"),
-    ("llm.scheduler", "LLMScheduler.submit"),
-    ("llm.scheduler", "LLMScheduler.close"),
-    ("llm.budget", "BudgetManager.reserve"),
-    ("llm.retry", "RetryPolicy.should_retry"),
-    ("llm.fallback", "FallbackPolicy.decide"),
     ("runtime.validity", "DecisionValidity.validate"),
     ("runtime.inbox", "DecisionInbox.put"),
     ("runtime.inbox", "DecisionInbox.drain"),
@@ -99,7 +97,7 @@ def test_no_extra_implemented_functions_hidden_in_business_modules():
     for path in SOURCE.rglob("*.py"):
         relative = path.relative_to(SOURCE)
         if relative.parts[0] == "contracts" or relative.as_posix() in (
-            {"ports.py", "policies/base.py"} | IMPLEMENTED_WEEK1_FILES | APPROVED_MANUAL_INTEGRATION_FILES
+            {"ports.py", "policies/base.py"} | IMPLEMENTED_WEEK1_FILES | APPROVED_MANUAL_INTEGRATION_FILES | IMPLEMENTED_WEEK2_FILES | IMPLEMENTED_WEEK36_FILES
         ):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -150,9 +148,19 @@ def test_example_toml_is_explicitly_partial_not_runnable():
     assert data["unresolved_rules"] == {}
 
 
-def test_async_entrypoints_are_only_signatures():
+def test_async_io_and_explicit_awaitable_task_scheduler():
+    import asyncio
     from silicon_agent.llm.provider import SDKProvider
     from silicon_agent.llm.scheduler import LLMScheduler
     assert inspect.iscoroutinefunction(SDKProvider.generate)
-    assert inspect.iscoroutinefunction(LLMScheduler.submit)
     assert inspect.iscoroutinefunction(LLMScheduler.close)
+
+    async def check():
+        async def work():
+            return 'explicit-only'
+        scheduler = LLMScheduler()
+        task = scheduler.submit(work())
+        assert isinstance(task, asyncio.Task)
+        assert await task == 'explicit-only'
+        await scheduler.close()
+    asyncio.run(check())

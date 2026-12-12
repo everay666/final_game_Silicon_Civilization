@@ -1,0 +1,474 @@
+"""Explicit model seam over the SAME authoritative Bridge/Service; never a scheduler.
+
+A paused adapter returns None to its first Bridge attempt. Its detached payload
+is held by our collector, which waits for lifecycle notification and reschedules
+only the cached result with the ORIGINAL deadline (never a second SDK call).
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from contextlib import suppress
+from copy import deepcopy
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+
+from fastapi import HTTPException
+
+from ..contracts.model_runtime import ModelStepRequest
+from ..observation.builder import parse_observation
+from ..social.governance import GovernancePolicy
+from ..telemetry.model_records import ModelRecords
+
+
+def _error(code, message, status=409):
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+def _value(result, name, default=None):
+    return result.get(name, default) if isinstance(result, dict) else getattr(result, name, default)
+
+
+@dataclass
+class _Entry:
+    body: dict
+    task: asyncio.Task
+
+
+class ModelRuntime:
+    CACHE_LIMIT = 256
+
+    def __init__(self, service, bridge, *, profiles: Mapping | None = None, facade_factory=None):
+        self.service, self.bridge = service, bridge
+        self.profiles = dict(profiles or {})
+        self.facades = {}
+        self.budget = None
+        if self.profiles:
+            # Trusted startup only; no HTTP path, URL, environment or key selection.
+            from ..llm.budget import SharedBudget
+            self.budget = SharedBudget()
+            if facade_factory is None:
+                from ..llm.facade import LLMFacade
+                facade_factory = LLMFacade
+            factory = facade_factory
+            self.facades = {name: factory(profile, budget=self.budget)
+                            for name, profile in self.profiles.items()}
+        self._run_id = service.snapshot["run_id"]
+        self._cache: dict[str, _Entry] = {}
+        self._policies: dict[str, GovernancePolicy] = {}
+        self._active: set[str] = set()
+        self._last_submission: dict[str, float] = {}
+        self._bridge_tasks: set[asyncio.Task] = set()
+        self._owned_tasks: set[asyncio.Task] = set()
+        self._observer = None
+        self._changed = asyncio.Event()
+        self._closed = False
+        self._failure = None
+        self.records = ModelRecords()
+
+    def start(self):
+        if self._observer is not None or self._closed:
+            raise RuntimeError("model runtime cannot be started twice")
+        self._observer = asyncio.create_task(self._observe(), name="model-lifecycle-observer")
+
+    def _cancel(self):
+        for task in tuple(self._owned_tasks):
+            if not task.done() and task is not asyncio.current_task():
+                task.cancel()
+        for task in tuple(self._bridge_tasks):
+            if not task.done():
+                task.cancel()
+
+    def _refresh(self):
+        state = self.service.snapshot
+        if state["run_id"] != self._run_id:
+            self._cancel()
+            self._run_id = state["run_id"]
+            self._cache.clear()
+            self._policies.clear()
+            self._active.clear()
+            self._last_submission.clear()
+            # Retain sanitized per-run evidence for read-only export; resetting
+            # the active request cache must not erase already-billable attempts.
+            self._changed.set()
+        if state.get("status") == "FINISHED" or self._closed or self._failure:
+            self._cancel()
+            self._changed.set()
+        return state
+
+    async def _observe(self):
+        previous = None
+        try:
+            while True:
+                state = self._refresh()
+                signature = (state["run_id"], state["status"], state["tick_id"], state.get("seq"))
+                if signature != previous:
+                    previous = signature
+                    self._changed.set()
+                await asyncio.sleep(.02)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._failure = type(exc).__name__
+            self._cancel()
+            self._changed.set()
+
+    def _reason(self, state):
+        if self._closed:
+            return "runtime_closed"
+        if self._failure:
+            return "runtime_failure"
+        if state.get("scenario") != "full":
+            return "requires_full_scenario"
+        if state.get("reference_groups") is not False:
+            return "reference_groups_must_be_false"
+        if state.get("quota_mode") != "negotiated":
+            return "requires_negotiated_mode"
+        if state.get("status") != "RUNNING":
+            return "requires_running_status"
+        if state["tick_id"] >= state["end_tick"]:
+            return "run_has_ended"
+        return None
+
+    def status(self):
+        state = self._refresh()
+        reason = self._reason(state)
+        return {"installed": True, "automatic": False, "model": bool(self.facades),
+                "mode": "explicit-single-shot", "run_id": state["run_id"],
+                "profiles": sorted(self.profiles), "eligible": reason is None,
+                "reason": reason, "status": state["status"],
+                "request_cache": len(self._cache), "request_cache_limit": self.CACHE_LIMIT,
+                "shared_budget": self.budget is not None,
+                "runtime_error": self._failure}
+
+    def export(self, run_id=None, request_id=None):
+        state = self._refresh()
+        run_id = run_id or state["run_id"]
+        return self.records.export(run_id, request_id)
+
+    @staticmethod
+    def _topic(observation, candidates):
+        # Local correlation ID, NOT an invented engine/provider command ID.
+        alliance = observation.governance.alliance
+        canonical = json.dumps({"alliance_id": observation.governance.alliance_id,
+                                "meeting": alliance.next_meeting_at if alliance and any(
+                                    item.get("action") == "propose" for item in candidates) else None,
+                                "candidates": sorted(candidates, key=lambda item: json.dumps(item, sort_keys=True))},
+                               sort_keys=True, separators=(",", ":"))
+        return "local-" + sha256(canonical.encode()).hexdigest()[:32]
+
+    @staticmethod
+    def _dedup_topics(observation, candidates):
+        # Payable logical issues are independent of the mutable menu fingerprint.
+        # Reserve every offered issue on the FIRST actual SDK attempt, including
+        # valid null/suggest responses; changing profiles or quota tiers cannot repay.
+        alliance = observation.governance.alliance
+        issues = set()
+        for item in candidates:
+            action = item.get("action")
+            if action == "propose":
+                issue = ("meeting", observation.governance.alliance_id,
+                         alliance.next_meeting_at if alliance else None)
+            elif action == "vote":
+                issue = ("proposal", item.get("proposal_id"))
+            elif action in ("accept", "join"):
+                issue = ("application", item.get("application_id"))
+            elif action == "apply":
+                issue = ("apply", item.get("target_id"))
+            elif action == "leave":
+                issue = ("leave", observation.governance.alliance_id)
+            else:
+                issue = (action, json.dumps(item, sort_keys=True))
+            canonical = json.dumps(issue, separators=(",", ":"))
+            issues.add("issue-" + sha256(canonical.encode()).hexdigest()[:32])
+        return tuple(sorted(issues))
+
+    @staticmethod
+    def _context(observation):
+        own = observation.self_state.model_dump(mode="json")
+        memory = own.pop("memory")
+        return {"tick_id": observation.tick_id, "sim_time": observation.sim_time,
+                "self": own, "governance": observation.governance.model_dump(mode="json"),
+                "agents": [item.model_dump(mode="json") for item in observation.agents],
+                "memory": memory,
+                "messages": [item.model_dump(mode="json") for item in observation.messages]}
+
+    def _plan(self, body):
+        raw = self.service.observation(body.run_id, body.agent_id)
+        observation = parse_observation(raw, body.agent_id)
+        if not observation.self_state.alive:
+            raise _error("agent_dead", "Only living agents can request a model decision")
+        policy = self._policies.setdefault(body.agent_id, GovernancePolicy(mode="negotiated"))
+        policy.observe(observation)
+        candidates = policy.legal_candidates(observation)
+        fallback = policy.choose(observation)
+        alliance = observation.governance.alliance
+        proposal = alliance.proposal if alliance else None
+        if proposal and proposal.deadline is not None and 0 < proposal.deadline - observation.sim_time <= 2:
+            urgent_votes = tuple(item for item in candidates if item.get("action") == "vote")
+            if urgent_votes:
+                # G's late vote priority never authorizes physical interruption.
+                candidates = urgent_votes
+                if fallback not in candidates:
+                    fallback = candidates[0]
+        return observation, policy, candidates, fallback, self._topic(observation, candidates)
+
+    def _safe(self, body, payload, candidates, topic, expires):
+        state = self._refresh()
+        if state["run_id"] != body.run_id:
+            return None, "stale_run"
+        if state["tick_id"] >= expires:
+            return None, "decision_expired"
+        reason = self._reason(state)
+        if reason:
+            return None, reason
+        try:
+            observation, policy, fresh, _, fresh_topic = self._plan(body)
+        except HTTPException as exc:
+            return None, exc.detail.get("code", "observation_unavailable")
+        except Exception as exc:
+            if getattr(exc, "code", None) == "observation_unavailable":
+                return None, "observation_unavailable"
+            raise
+        if (payload is not None and (payload not in candidates or payload not in fresh)) or fresh_topic != topic:
+            return None, "candidate_or_topic_changed"
+        if observation.sim_time < self._last_submission.get(body.agent_id, -float("inf")) + .5 - 1e-9:
+            return None, "submission_cooldown"
+        return (observation, policy), None
+
+    def _stage(self, body, stage, **values):
+        state = self.service.snapshot
+        sim_time = state.get("sim_time") if state.get("run_id") == body.run_id else None
+        self.records.stage(body, stage, sim_time=sim_time, **values)
+
+    def _sync_calls(self, body):
+        facade = self.facades.get(body.profile)
+        getter = getattr(facade, "records_for", None)
+        if getter is not None:
+            self.records.add_calls(getter(body.run_id, body.request_id))
+        native = getattr(facade, "native_usage_for", None)
+        if native is not None:
+            self.records.add_native_usage(body, native(body.run_id, body.request_id))
+
+    @staticmethod
+    async def _result(task):
+        try:
+            return deepcopy(await asyncio.shield(task))
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise _error("step_cancelled", "Run replaced/finished or integration closed/failed") from None
+            raise
+
+    async def step(self, body: ModelStepRequest):
+        state = self._refresh()
+        if body.run_id != state["run_id"]:
+            raise _error("stale_run", "The requested run is no longer active")
+        canonical = body.model_dump(mode="json")
+        entry = self._cache.get(body.request_id)
+        if entry:
+            if canonical != entry.body:
+                raise _error("request_id_reused", "request_id was used with a different canonical body")
+            return await self._result(entry.task)
+        reason = self._reason(state)
+        if reason:
+            raise _error(reason, "Model steps require running full negotiated mode without reference groups")
+        if len(self._cache) >= self.CACHE_LIMIT:
+            raise _error("request_cache_full", "Request IDs are retained until run end; new requests rejected")
+        if body.agent_id in self._active:
+            raise _error("agent_busy", "This agent already has a pending model request")
+        if body.mode != "preview" and body.profile not in self.facades:
+            raise _error("profile_not_configured", "Select a trusted startup profile", 404)
+        plan = self._plan(body)
+        task = asyncio.create_task(self._execute(body, plan, state["tick_id"] + body.ttl_ticks),
+                                   name=f"model-step-{body.request_id}")
+        self._cache[body.request_id] = _Entry(canonical, task)
+        self._active.add(body.agent_id)
+        self._owned_tasks.add(task)
+        task.add_done_callback(self._owned_tasks.discard)
+        # Retrieve exceptions even if every HTTP client disconnects.
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        return await self._result(task)
+
+    async def _execute(self, body, plan, expires):
+        observation, policy, candidates, fallback, topic = plan
+        response = {"type": "model_step_result", "run_id": body.run_id,
+                    "request_id": body.request_id, "agent_id": body.agent_id,
+                    "mode": body.mode, "topic_id": topic, "expires_tick": expires,
+                    "candidates": list(candidates), "fallback": fallback,
+                    "payload": fallback, "source": "code", "reasons": [],
+                    "result": None, "bridge_attempts": 0}
+        try:
+            self._stage(body, "planned", topic_id=topic, expires_tick=expires)
+            if body.mode == "preview" or not candidates:
+                response["source"] = "preview" if body.mode == "preview" else "code"
+                return response
+            facade = self.facades[body.profile]
+            held = False
+            decided = False
+            payload = None
+            source = None
+
+            def discard(reason):
+                response["payload"] = None
+                response["reasons"].append(reason)
+                self._stage(body, "discarded", source=source, reason_code=reason, topic_id=topic)
+
+            def execution_guard():
+                # Invoked synchronously by the ORIGINAL Service owner just before
+                # actual execution (including its paused inbox), never by a tick SDK.
+                valid, reason = self._safe(body, payload, candidates, topic, expires)
+                if reason or payload is None:
+                    discard(reason or "no_action")
+                    return False
+                fresh, selected_policy = valid
+                selected_policy.mark_attempt(fresh, payload)
+                self._last_submission[body.agent_id] = fresh.sim_time
+                return True
+
+            async def adapter(raw):
+                nonlocal held, decided, payload, source
+                if not decided:
+                    result = await facade.decide(run_id=body.run_id, request_id=body.request_id,
+                        agent_id=body.agent_id, sim_time=observation.sim_time, topic_id=topic,
+                        candidates=candidates, fallback=fallback, required=self._context(observation),
+                        dedup_topics=self._dedup_topics(observation, candidates))
+                    decided = True
+                    payload = deepcopy(_value(result, "payload"))
+                    source = _value(result, "source", "fallback")
+                    response.update(payload=payload, source=source,
+                                    reasons=list(_value(result, "reasons", ()) or ()))
+                    self.records.add_calls(_value(result, "call_records", ()) or ())
+                    self._sync_calls(body)
+                    self._stage(body, "model_completed", source=source, topic_id=topic)
+                state = self._refresh()
+                if state["run_id"] == body.run_id and state["status"] == "PAUSED":
+                    held = True
+                    self._stage(body, "held_paused", source=source, topic_id=topic, expires_tick=expires)
+                    return None
+                valid, reason = self._safe(body, payload, candidates, topic, expires)
+                if reason:
+                    discard(reason)
+                    return None
+                if body.mode == "suggest" or payload is None:
+                    return None
+                # Selection bookkeeping happens only in the atomic Service guard,
+                # not here: pause/queue races must retain an unconsumed legal menu.
+                self._stage(body, "payload_returned", source=source, topic_id=topic,
+                            expires_tick=expires, bridge_attempt=response["bridge_attempts"],
+                            proposal_id=payload.get("proposal_id"),
+                            evidence_event_ids=(payload["evidence_id"],) if payload.get("evidence_id") else ())
+                return deepcopy(payload)
+
+            if body.mode == "suggest":
+                # No Bridge budget/physical command for suggestions.
+                await adapter(None)
+                while held:
+                    self._changed.clear()
+                    state = self._refresh()
+                    if state["status"] != "PAUSED" or state["run_id"] != body.run_id:
+                        held = False
+                        await adapter(None)  # decided=True: cached result, never another SDK call
+                        break
+                    await self._changed.wait()
+                return response
+            while True:
+                remaining = expires - self.service.snapshot["tick_id"]
+                if remaining <= 0:
+                    discard("decision_expired")
+                    return response
+                held = False
+                try:
+                    task = self.bridge.schedule(body.agent_id, adapter, ttl_ticks=remaining,
+                                                decision_guard=execution_guard)
+                except ValueError:
+                    raise _error("bridge_gate", "Original PolicyBridge rejected current lifecycle") from None
+                if task is None:
+                    raise _error("bridge_gate", "Original PolicyBridge budget/concurrency denied the logical attempt")
+                response["bridge_attempts"] += 1
+                self._stage(body, "bridge_scheduled", topic_id=topic, expires_tick=expires,
+                            bridge_attempt=response["bridge_attempts"])
+                self._bridge_tasks.add(task)
+                try:
+                    result = await task
+                finally:
+                    self._bridge_tasks.discard(task)
+                response["result"] = result
+                command_id = result.get("command_id") if isinstance(result, dict) else None
+                self._stage(body, "bridge_result", source=source, topic_id=topic,
+                            command_id=command_id, bridge_attempt=response["bridge_attempts"])
+                if held:
+                    # The Bridge timeout has ended; pause hold is outside SDK/Bridge.
+                    while True:
+                        self._changed.clear()
+                        state = self._refresh()
+                        if state["run_id"] != body.run_id:
+                            raise _error("stale_run", "Run changed while a paused result was held")
+                        if state["status"] != "PAUSED":
+                            break
+                        await self._changed.wait()
+                    valid, reason = self._safe(body, payload, candidates, topic, expires)
+                    if reason:
+                        discard(reason)
+                        return response
+                    continue
+                if isinstance(result, dict) and "decision_result" in result:
+                    accepted = result.get("applied_sim_time")
+                    if source == "llm" and accepted is not None:
+                        self.records.accepted(body.run_id, body.request_id, accepted)
+                    self._stage(body, "decision_applied", source=source, command_id=command_id,
+                                topic_id=topic, model_accepted_at=float(accepted) if source == "llm" and accepted is not None else None)
+                elif isinstance(result, dict) and result.get("type") == "decision_queued" and command_id:
+                    await self._await_applied(body, command_id, source, topic)
+                return response
+        except asyncio.CancelledError:
+            self._stage(body, "step_cancelled", source=source, topic_id=topic, reason_code="lifecycle_or_shutdown")
+            raise _error("step_cancelled", "Run replaced/finished or integration closed/failed") from None
+        finally:
+            # Cancellation/timeouts can happen after a billable SDK attempt but
+            # before decide returns; keep already-produced sanitized records.
+            self._sync_calls(body)
+            # A stale generation must not remove a new run's active agent.
+            if body.run_id == self._run_id:
+                self._active.discard(body.agent_id)
+
+    async def _await_applied(self, body, command_id, source, topic):
+        cursor = 0
+        while True:
+            self._changed.clear()
+            state = self._refresh()
+            batch = self.service.events(body.run_id, cursor, 600)
+            cursor += len(batch["events"])
+            for event in batch["events"]:
+                if event.get("command_id") != command_id:
+                    continue
+                kind = event.get("kind")
+                if kind in ("decision_applied", "decision_rejected", "decision_discarded"):
+                    accepted = event.get("sim_time") if kind == "decision_applied" and source == "llm" else None
+                    if accepted is not None:
+                        self.records.accepted(body.run_id, body.request_id, accepted)
+                    self._stage(body, kind, source=source, command_id=command_id, topic_id=topic,
+                                model_accepted_at=accepted, reason_code=event.get("reason"))
+                    return
+            if state["run_id"] != body.run_id or state["status"] == "FINISHED":
+                return
+            if cursor < batch.get("latest", cursor):
+                continue
+            await self._changed.wait()
+
+    async def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self._cancel()
+        if self._observer:
+            self._observer.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._observer
+        await asyncio.gather(*tuple(self._owned_tasks), *tuple(self._bridge_tasks), return_exceptions=True)
+        for facade in self.facades.values():
+            close = getattr(facade, "close", None)
+            if close:
+                result = close()
+                if hasattr(result, "__await__"):
+                    await result

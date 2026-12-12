@@ -1,9 +1,48 @@
-"""W04/W05 插槽：响应Schema、社会动作白名单、参数关联校验。"""
-from ..contracts.decisions import SocialIntent
-from ..contracts.llm import RequestContext
+"""Strict JSON identity-bound selection, never arbitrary backend JSON."""
+from __future__ import annotations
+
+import json
+
+
+class InvalidOutput(ValueError):
+    pass
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise InvalidOutput("duplicate_key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise InvalidOutput("nonfinite_number")
+
+
+def parse_choice(raw_text: str, *, run_id: str, request_id: str, agent_id: str,
+                 topic_id: str, candidates: list | tuple):
+    if not isinstance(raw_text, str) or len(raw_text) > 12000:
+        raise InvalidOutput("invalid_text")
+    try:
+        body = json.loads(raw_text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise InvalidOutput("invalid_json") from None
+    identity = {"run_id": run_id, "request_id": request_id, "agent_id": agent_id, "topic_id": topic_id}
+    if type(body) is not dict or set(body) != {*identity, "candidate_index"}:
+        raise InvalidOutput("invalid_fields")
+    if any(type(body[k]) is not str or body[k] != value for k, value in identity.items()):
+        raise InvalidOutput("identity_mismatch")
+    index = body["candidate_index"]
+    if index is None:
+        return None
+    if type(index) is not int or not 0 <= index < len(candidates):
+        raise InvalidOutput("invalid_candidate_index")
+    return candidates[index]
 
 
 class ResponseParser:
-    def parse(self, raw_text: str, context: RequestContext) -> SocialIntent:
-        """TODO[W04/W05] 不信任模型给出的身份/运行ID；校验与上下文绑定。"""
-        raise NotImplementedError("TODO[W04/W05]: 响应解析和白名单校验尚未实现")
+    def parse(self, raw_text: str, context, candidates=()):
+        return parse_choice(raw_text, run_id=context.run_id, request_id=context.request_id,
+                            agent_id=context.agent_id, topic_id=context.topic_id, candidates=candidates)

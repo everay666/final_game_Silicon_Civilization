@@ -1,0 +1,39 @@
+# Default OFF. Copy locally, select ONE driver/provider/model per profile.
+# env_key (alias: envKey) names an environment variable, NEVER a key value.
+# Preview/status does not construct an SDK or make a network request.
+# No Azure/Bedrock/Vertex auth, driver fallback, dynamic installation or pricing claims.
+# All runtime profiles MUST share one in-memory SharedBudget, across all three drivers.
+[profiles.default]
+enabled = false
+driver = "openai" # openai | anthropic | google-genai
+provider = "" # human provider label, not an SDK package name
+model = ""
+env_key = "SILICON_LLM_API_KEY"
+# base_url = "https://your-compatible-endpoint.example/v1"
+max_concurrency = 2
+max_requests_per_run = 100 # ACTUAL attempts, including retry/failure/cancellation
+max_output_tokens = 300 # request parameter, not a monetary cap
+max_input_characters = 12000 # system + user text; not a token/currency cap
+timeout_wall_seconds = 13.5 # total includes queue + 0.5s backoff; Bridge margin reserved
+max_retries = 1
+
+# Independent visible examples; all stay OFF and use the SAME runtime SharedBudget.
+# Omitted limit fields use the same validated upper bounds as default above.
+[profiles.anthropic]
+enabled = false
+driver = "anthropic"
+provider = ""
+model = ""
+env_key = "SILICON_ANTHROPIC_API_KEY"
+# base_url = "https://your-native-anthropic-endpoint.example"
+
+[profiles.google_genai]
+enabled = false
+driver = "google-genai"
+provider = ""
+model = ""
+env_key = "SILICON_GEMINI_API_KEY"
+# base_url = "https://your-native-gemini-endpoint.example"
+
+# Request/response formats differ by driver; gateway compatibility is not guaranteed.
+# SDK dependencies are installed only by the user/approved environment setup, not here.

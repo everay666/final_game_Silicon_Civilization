@@ -1,0 +1,163 @@
+"""Real official SDKs over httpx.MockTransport: never a paid API/network."""
+import asyncio
+import importlib
+import json
+
+import httpx
+import pytest
+
+from silicon_agent.contracts.config import LLMProfile
+from silicon_agent.contracts.llm import LLMRequest, RequestContext
+from silicon_agent.llm.provider import ProviderFailure, SDKProvider
+from silicon_agent.llm.prompts import build_prompt
+
+
+DRIVERS = ("openai", "anthropic", "google-genai")
+ID = {"run_id": "r", "request_id": "q", "agent_id": "a", "topic_id": "p"}
+OUTPUT = json.dumps({**ID, "candidate_index": 0})
+
+
+def require_sdk(driver):
+    pytest.importorskip({"google-genai": "google.genai"}.get(driver, driver))
+
+
+def request():
+    return LLMRequest(
+        context=RequestContext(run_id="r", request_id="q", agent_id="a", alliance_id=None,
+                               topic_id="p", target_id=None, submitted_at_sim_time=0.0,
+                               valid_until_sim_time=10.0, submitted_at_wall_time=1.0,
+                               timeout_wall_seconds=3.0),
+        prompt=build_prompt(**ID, candidates=[{"kind": "vote"}]),
+        provider="controlled", model="test-model", max_output_tokens=300)
+
+
+def success_body(driver, *, text=OUTPUT, usage=True):
+    if driver == "openai":
+        body = {"id": "chatcmpl-test", "object": "chat.completion", "created": 1,
+                "model": "test-model", "choices": [{"index": 0, "finish_reason": "stop",
+                  "message": {"role": "assistant", "content": text}}]}
+        if usage:
+            body["usage"] = {"prompt_tokens": 21, "completion_tokens": 8, "total_tokens": 29,
+                             "prompt_tokens_details": {"cached_tokens": 5}}
+        return body
+    if driver == "anthropic":
+        body = {"id": "msg-test", "type": "message", "role": "assistant", "model": "test-model",
+                "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                "stop_sequence": None}
+        if usage:
+            body["usage"] = {"input_tokens": 21, "output_tokens": 8,
+                             "cache_read_input_tokens": 5, "cache_creation_input_tokens": 2}
+        return body
+    body = {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]},
+                            "finishReason": "STOP", "index": 0}]}
+    if usage:
+        body["usageMetadata"] = {"promptTokenCount": 21, "candidatesTokenCount": 8,
+                                 "cachedContentTokenCount": 5, "thoughtsTokenCount": 3,
+                                 "totalTokenCount": 32}
+    return body
+
+
+def make_provider(driver, handler):
+    return SDKProvider(LLMProfile(enabled=True, driver=driver, provider="controlled",
+                                 model="test-model", env_key="CONTROLLED_KEY",
+                                 base_url="https://controlled.invalid"),
+                       transport=httpx.MockTransport(handler), environ={"CONTROLLED_KEY": "dummy-offline-key"})
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_official_native_mapping_and_output_cap(driver):
+    require_sdk(driver)
+    seen = []
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append(req)
+        assert req.url.host == "controlled.invalid"
+        if driver == "openai":
+            assert req.url.path.endswith("/chat/completions")
+            assert body["max_completion_tokens"] == 300
+            assert "max_tokens" not in body
+            assert body["response_format"] == {"type": "json_object"}
+            assert [m["role"] for m in body["messages"]] == ["system", "user"]
+        elif driver == "anthropic":
+            assert req.url.path.endswith("/v1/messages")
+            assert body["max_tokens"] == 300 and "max_completion_tokens" not in body
+            assert body["system"] and body["messages"][0]["role"] == "user"
+            assert req.headers.get("anthropic-version")
+        else:
+            assert ":generateContent" in req.url.path
+            assert body["generationConfig"]["maxOutputTokens"] == 300
+            assert body["generationConfig"]["responseMimeType"] == "application/json"
+            assert body["systemInstruction"]["parts"][0]["text"]
+            assert "messages" not in body
+        return httpx.Response(200, json=success_body(driver))
+    result = asyncio.run(make_provider(driver, handler).generate(request()))
+    assert len(seen) == 1 and result.text == OUTPUT
+    assert result.input_tokens == 21 and result.output_tokens == 8
+    assert result.usage_details.cache_read_input_tokens == 5
+    if driver == "google-genai":
+        assert result.usage_details.thoughts_tokens == 3 and result.usage_details.total_tokens == 32
+    if driver == "anthropic":
+        assert result.usage_details.cache_creation_input_tokens == 2
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+@pytest.mark.parametrize("status,code,retryable", [
+    (401, "authentication", False), (400, "unsupported_request", False),
+    (429, "rate_limit", True), (503, "server_error", True),
+])
+def test_official_sdk_hidden_retries_disabled_and_errors_sanitized(driver, status, code, retryable):
+    require_sdk(driver)
+    seen = []
+    def handler(req):
+        seen.append(req)
+        if driver == "google-genai":
+            body = {"error": {"code": status, "message": "DO-NOT-PERSIST secret-body", "status": "ERROR"}}
+        else:
+            body = {"type": "error", "error": {"type": "api_error", "message": "DO-NOT-PERSIST secret-body"}}
+        return httpx.Response(status, json=body)
+    with pytest.raises(ProviderFailure) as caught:
+        asyncio.run(make_provider(driver, handler).generate(request()))
+    assert caught.value.code == code and caught.value.retryable == retryable
+    assert len(seen) == 1
+    assert "secret-body" not in str(caught.value)
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_official_usage_unknown_and_invalid_text_preserved_for_validation(driver):
+    require_sdk(driver)
+    def handler(req):
+        return httpx.Response(200, json=success_body(driver, text="bad-json", usage=False))
+    result = asyncio.run(make_provider(driver, handler).generate(request()))
+    assert result.text == "bad-json" and result.input_tokens is None and result.output_tokens is None
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_official_cancellation_propagates_not_retried(driver):
+    require_sdk(driver)
+    async def scenario():
+        entered = asyncio.Event()
+        seen = []
+        async def handler(req):
+            seen.append(req)
+            entered.set()
+            await asyncio.Event().wait()
+        task = asyncio.create_task(make_provider(driver, handler).generate(request()))
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert len(seen) == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_official_connection_error_retriable(driver):
+    require_sdk(driver)
+    seen = []
+    def handler(req):
+        seen.append(req)
+        raise httpx.ConnectError("private transport detail", request=req)
+    with pytest.raises(ProviderFailure) as caught:
+        asyncio.run(make_provider(driver, handler).generate(request()))
+    assert caught.value.code == "connection" and caught.value.retryable
+    assert len(seen) == 1

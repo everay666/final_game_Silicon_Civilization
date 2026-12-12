@@ -11,6 +11,11 @@ FOLDERS = ('silicon-civilization-backend', 'silicon-civilization-frontend')
 SKIP = {'node_modules', '.git', '.venv', '__pycache__', 'dist', '.pytest_cache', '.vite'}
 ALLOWED = {
     'silicon-civilization-backend/backend/app/main.py',
+    # Week2 user approval: optional run_headless resident-fallback switch only.
+    'silicon-civilization-backend/backend/app/engine/full_runner.py',
+    # Week3-6 explicit follow-up approval: trusted synchronous execution guard only.
+    'silicon-civilization-backend/backend/app/service.py',
+    'silicon-civilization-backend/backend/app/policy_bridge.py',
     'silicon-civilization-frontend/src/App.tsx',
     'silicon-civilization-frontend/src/Dashboard.tsx',
     'silicon-civilization-frontend/vite.config.ts',

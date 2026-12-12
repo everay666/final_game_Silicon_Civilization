@@ -1,1 +1,1 @@
-"""W04-W05 填充：Prompt、SDK和异步调度；当前不发送请求。"""
+"""Explicit single-shot LLM governance. Importing this package never calls a provider."""

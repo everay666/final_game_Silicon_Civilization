@@ -1,12 +1,28 @@
-"""W05 插槽：有界异步队列、并发、超时及关闭；无任务被启动。"""
-from ..contracts.llm import LLMRequest
+"""Own-task lifecycle helper, not an autonomous world scheduler."""
+from __future__ import annotations
+
+import asyncio
 
 
 class LLMScheduler:
-    async def submit(self, request: LLMRequest) -> str:
-        """TODO[W05] 提交而非在引擎tick中等待远程结果；排队上限待确认。"""
-        raise NotImplementedError("TODO[W05]: 异步调度尚未实现")
+    """Only schedules work explicitly submitted by a caller; no polling thread."""
+    def __init__(self):
+        self._tasks: set[asyncio.Task] = set()
+        self._closed = False
+
+    def submit(self, awaitable) -> asyncio.Task:
+        if self._closed:
+            if hasattr(awaitable, "close"):
+                awaitable.close()
+            raise RuntimeError("scheduler_closed")
+        task = asyncio.create_task(awaitable)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     async def close(self) -> None:
-        """TODO[W05] 关闭/重置时清理后台任务，防止未回收请求。"""
-        raise NotImplementedError("TODO[W05]: 调度器生命周期尚未实现")
+        self._closed = True
+        tasks = tuple(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

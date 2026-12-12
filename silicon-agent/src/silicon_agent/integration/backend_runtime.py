@@ -12,7 +12,11 @@ from collections import OrderedDict, deque
 from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, TYPE_CHECKING
+from collections.abc import Mapping
+
+if TYPE_CHECKING:
+    from ..llm.config import LLMProfile
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,6 +26,8 @@ from ..contracts.decisions import GovernancePayload
 from ..contracts.mock import MockStep
 from ..policies.mock import MockPolicy
 from .engine import EngineAdapter
+from ..contracts.model_runtime import ModelStepRequest
+from .model_runtime import ModelRuntime
 
 
 class StepRequest(BaseModel):
@@ -228,12 +234,19 @@ class ManualRuntime:
             await asyncio.gather(*tuple(self._collectors), return_exceptions=True)
 
 
-def install(app: Any) -> None:
+def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facade_factory=None) -> None:
     """Synchronously install once; enter AFTER the original lifespan's startup.
 
     Composition errors intentionally propagate. Shutdown only cancels/collects
     our work, then the original context closes its own bridge and worker.
     """
+    if profiles is not None or facade_factory is not None:
+        if getattr(app.state, "agent_model_runtime", None) is not None:
+            raise RuntimeError("model configuration must be assembled before startup")
+        if profiles is not None:
+            app.state.agent_model_profiles = dict(profiles)
+        if facade_factory is not None:
+            app.state.agent_model_facade_factory = facade_factory
     if getattr(app.state, "agent_integration_installed", False):
         return
     original = app.router.lifespan_context
@@ -247,15 +260,34 @@ def install(app: Any) -> None:
     async def steps(body: StepRequest, request: Request):
         return await request.app.state.agent_integration_runtime.step(body)
 
+    @router.get("/model-status")
+    async def model_status(request: Request):
+        return request.app.state.agent_model_runtime.status()
+
+    @router.post("/model-steps")
+    async def model_steps(body: ModelStepRequest, request: Request):
+        return await request.app.state.agent_model_runtime.step(body)
+
+    @router.get("/model-records")
+    async def model_records(request: Request, run_id: str | None = None, request_id: str | None = None):
+        return request.app.state.agent_model_runtime.export(run_id, request_id)
+
     @asynccontextmanager
     async def lifespan(application):
         async with original(application) as state:
             runtime = ManualRuntime(application.state.service, application.state.policy_bridge)
             application.state.agent_integration_runtime = runtime
+            trusted_profiles = getattr(application.state, "agent_model_profiles", None)
+            trusted_factory = getattr(application.state, "agent_model_facade_factory", None)
+            model_runtime = ModelRuntime(application.state.service, application.state.policy_bridge,
+                                         profiles=trusted_profiles, facade_factory=trusted_factory)
+            application.state.agent_model_runtime = model_runtime
             runtime.start()
+            model_runtime.start()
             try:
                 yield state
             finally:
+                await model_runtime.close()
                 await runtime.close()
 
     app.include_router(router)
