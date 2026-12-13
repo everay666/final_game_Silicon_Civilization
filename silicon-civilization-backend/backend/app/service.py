@@ -17,6 +17,7 @@ class Command:
     action: str
     speed: float | None = None
     payload: dict | RunConfig | None = None
+    decision_guard: Callable[[], bool] | None = None
 
 
 class ControlError(Exception):
@@ -129,6 +130,19 @@ class SimulationService:
             "reason": reason,
         }])
 
+    def _check_decision_guard(self, command):
+        """Trusted synchronous admission immediately before actual execution."""
+        if command.decision_guard is None:
+            return
+        try:
+            allowed = command.decision_guard()
+            if asyncio.iscoroutine(allowed):
+                allowed.close()  # Reject async guards without awaiting or leaking a coroutine.
+        except (Exception, asyncio.CancelledError):
+            allowed = False
+        if allowed is not True:
+            raise ControlError(409, "decision_guard_rejected", "Decision is no longer eligible")
+
     def _drain_decisions(self, discard=False):
         if not self._deferred:
             return
@@ -140,7 +154,12 @@ class SimulationService:
                                          "run_id": command.run_id, "reason": "run_closed"})
                 continue
             try:
+                self._check_decision_guard(command)
                 result = self._runner.decision(**command.payload)
+            except ControlError as exc:
+                self._decision_event(command, "rejected", exc.code)
+                self._remember(command, {"type": "decision_rejected", "command_id": command.command_id,
+                                         "run_id": command.run_id, "reason": exc.code})
             except (KeyError, ValueError) as exc:
                 self._decision_event(command, "rejected", str(exc))
                 self._remember(command, {"type": "decision_rejected", "command_id": command.command_id,
@@ -185,6 +204,7 @@ class SimulationService:
             elif command.action == "load":
                 self._runner = ActiveRunner(command.payload, self._now_ns)
             elif command.action == "decision":
+                self._check_decision_guard(command)
                 decision_result = self._runner.decision(**command.payload)
                 self._decision_event(command, "applied")
                 self._records[command.run_id].add(self._runner.take_pending_events())

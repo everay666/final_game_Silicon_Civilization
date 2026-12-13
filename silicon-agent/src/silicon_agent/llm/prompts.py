@@ -27,12 +27,13 @@ def _dump(value: Any) -> str:
 
 def build_prompt(*, run_id: str, request_id: str, agent_id: str, topic_id: str,
                  candidates: list | tuple, required: dict | None = None,
-                 max_characters: int = 12000) -> PromptPayload:
+                 max_characters: int = 12000, system_text: str | None = None) -> PromptPayload:
     """Never prune identity/topic/candidates or other mandatory fields.
 
     Only top-level context memory/memories/messages arrays may be pruned, oldest
     first. If mandatory context does not fit, fail without invoking an SDK.
     """
+    selected_system_text = SYSTEM_TEXT if system_text is None else system_text
     context = dict(required or {})
     for key in ("memory", "memories", "messages"):
         if isinstance(context.get(key), (list, tuple)):
@@ -40,7 +41,7 @@ def build_prompt(*, run_id: str, request_id: str, agent_id: str, topic_id: str,
     body = {"run_id": run_id, "request_id": request_id, "agent_id": agent_id,
             "topic_id": topic_id, "candidates": list(candidates), "context": context}
     text = _dump(body)
-    while len(SYSTEM_TEXT) + len(text) > max_characters:
+    while len(selected_system_text) + len(text) > max_characters:
         # Stable memory-before-messages priority; within each collection oldest first.
         for key in ("memory", "memories", "messages"):
             if isinstance(context.get(key), list) and context[key]:
@@ -49,7 +50,7 @@ def build_prompt(*, run_id: str, request_id: str, agent_id: str, topic_id: str,
         else:
             raise InputTooLarge("mandatory_input_too_large")
         text = _dump(body)
-    return PromptPayload(prompt_version=PROMPT_VERSION, system_text=SYSTEM_TEXT, user_text=text)
+    return PromptPayload(prompt_version=PROMPT_VERSION, system_text=selected_system_text, user_text=text)
 
 
 class PromptBuilder:

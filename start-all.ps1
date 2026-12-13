@@ -1,0 +1,158 @@
+﻿#Requires -Version 5.1
+<#
+  一键启动：检查环境 -> 准备模型配置 -> 启动后端(8765) -> 启动前端(5173)
+  不再交互询问 Key；API Key / driver / model / base_url 请在网页「模型设置」里填写。
+  用法：
+    .\start-all.cmd                    自动提交默认开启(配置好模型后会真实调用模型并产生费用)
+    .\start-all.cmd -NoAutoSubmit      关闭自动提交(手动命令不受影响)
+    .\start-all.cmd -BaseUrl <网关> -Model <模型名>   覆盖首次生成配置的默认网关/模型
+  模型配置文件在 silicon-agent\configs\llm.local.toml(已被 .gitignore 忽略，不会提交)
+#>
+param(
+    [switch]$NoAutoSubmit,
+    [string]$ApiKey = "",
+    [string]$BaseUrl = "https://ailab.gbu.edu.cn/v1",
+    [string]$Model = "gpt-6.1-sol"
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$backend = Join-Path $root "silicon-civilization-backend"
+$frontend = Join-Path $root "silicon-civilization-frontend"
+$agentDir = Join-Path $root "silicon-agent"
+$configPath = Join-Path $agentDir "configs\llm.local.toml"
+
+function Fail([string]$msg) { Write-Host "`n[错误] $msg" -ForegroundColor Red; exit 1 }
+function Ok([string]$msg) { Write-Host "[OK] $msg" -ForegroundColor Green }
+
+Write-Host "===== 一键启动：硅基文明 =====" -ForegroundColor Cyan
+
+# 0) 清掉上次残留的模型环境变量，避免旧配置继续捣乱
+foreach ($name in "SILICON_LLM_CONFIG","SILICON_LLM_AUTO_SUBMIT","SILICON_LLM_AUTO_PROFILE",
+                  "SILICON_LLM_AUTO_MAX_STEPS","SILICON_LLM_AUTO_POLL_SECONDS",
+                  "SILICON_LLM_AUTO_MAX_WALL_SECONDS") {
+    Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+}
+
+# 1) 后端虚拟环境：没有就自动创建并装依赖
+$python = Join-Path $backend ".venv\Scripts\python.exe"
+if (-not (Test-Path -LiteralPath $python)) {
+    Write-Host "未找到后端虚拟环境，正在创建并安装依赖（首次需要几分钟）..."
+    $venvDir = Join-Path $backend ".venv"
+    $created = $false
+    foreach ($pyVer in @("-3.13","-3.12","-3.11","-3")) {
+        cmd /c "py $pyVer -m venv `"$venvDir`" 2>nul"
+        if (Test-Path -LiteralPath $python) { $created = $true; break }
+    }
+    if (-not $created) { Fail "没有找到可用的 Python（需要 3.11 及以上），请先安装 Python" }
+    & $python -m pip install -r (Join-Path $backend "backend\requirements.txt")
+    if ($LASTEXITCODE -ne 0) { Fail "后端依赖安装失败，请检查网络后重试" }
+}
+Ok "后端环境就绪"
+
+# 2) 模型模块与配置：不交互。Key 一律在网页「模型设置」里填。
+& $python -B -c "import silicon_agent" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "正在把模型模块装进后端环境..."
+    & $python -m pip install -e "$agentDir[llm]"
+    if ($LASTEXITCODE -ne 0) { Fail "模型模块安装失败，请检查网络后重试" }
+}
+New-Item -ItemType Directory -Force (Split-Path $configPath) | Out-Null
+if (-not (Test-Path -LiteralPath $configPath)) {
+    $toml = @"
+# 一键启动生成；已被 .gitignore 忽略，不会提交
+# API Key 请到网页「模型设置」填写并保存，不要手填本文件
+[profiles.default]
+enabled = true
+driver = "openai"
+provider = "compatible"
+model = "$Model"
+env_key = "SILICON_LLM_API_KEY"
+base_url = "$BaseUrl"
+max_concurrency = 2
+max_requests_per_run = 240
+max_output_tokens = 300
+max_input_characters = 12000
+timeout_wall_seconds = 13.5
+max_retries = 1
+"@
+    [System.IO.File]::WriteAllText($configPath, $toml, (New-Object System.Text.UTF8Encoding($false)))
+    Ok "已生成模型配置: $configPath"
+} else {
+    Write-Host "复用已有模型配置: $configPath"
+}
+$code = "from silicon_agent.llm.config import load_profiles; load_profiles(r'''$configPath''')"
+$output = & $python -B -c $code 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) {
+    Write-Host $output
+    Fail "模型配置校验失败，上方是具体原因。修好或删除该文件后重跑（删除会用默认值重新生成）"
+}
+Ok "模型配置有效: $configPath"
+if ($ApiKey) { $env:SILICON_LLM_API_KEY = $ApiKey }
+$env:SILICON_LLM_CONFIG = $configPath
+$env:SILICON_LLM_AUTO_SUBMIT = if ($NoAutoSubmit) { "0" } else { "1" }
+# 每居民 5 模拟秒轮转思考：每局派发上限 240、窗口 3600 秒（覆盖整局 600 秒）
+$env:SILICON_LLM_AUTO_MAX_STEPS = "240"
+$env:SILICON_LLM_AUTO_MAX_WALL_SECONDS = "3600"
+if ($NoAutoSubmit) {
+    Write-Host "自动提交已关闭（-NoAutoSubmit）；手动 preview/suggest/submit 不受影响"
+} else {
+    Write-Host "注意：自动提交已开启（默认），仿真运行中会真实调用模型并产生费用" -ForegroundColor Yellow
+}
+
+# 3) 前端依赖检查
+$node = Get-Command node -ErrorAction SilentlyContinue
+if (-not $node) { Fail "没有找到 Node.js（需要 20.19+ 或 22.12+），请先安装" }
+if (-not (Test-Path -LiteralPath (Join-Path $frontend "node_modules"))) {
+    Write-Host "正在安装前端依赖（首次需要几分钟）..."
+    Push-Location $frontend
+    cmd /c "npm.cmd install"
+    if ($LASTEXITCODE -ne 0) { Pop-Location; Fail "前端依赖安装失败，请检查网络后重试" }
+    Pop-Location
+}
+Ok "前端环境就绪"
+
+# 4) 启动后端并等待就绪
+function Test-PortBusy([int]$port) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $client.BeginConnect("127.0.0.1", $port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne(300)) { return $false }
+        $client.EndConnect($ar)
+        return $true
+    } catch { return $false } finally { $client.Close() }
+}
+
+if (Test-PortBusy 8765) { Fail "8765 端口已被占用（可能后端已在运行），请先关闭旧进程" }
+$pyArgs = @("-B","-m","uvicorn","backend.app.main:app","--host","127.0.0.1","--port","8765","--workers","1")
+$backendProc = Start-Process -FilePath $python -ArgumentList $pyArgs -WorkingDirectory $backend -PassThru
+Write-Host "后端已启动 (PID $($backendProc.Id))，等待就绪..."
+$ready = $false
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Seconds 1
+    try {
+        $health = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/health" -TimeoutSec 2
+        if ($health.status -eq "ok") { $ready = $true; break }
+    } catch {}
+}
+if (-not $ready) { Fail "后端 30 秒内未就绪，请查看新打开的后端窗口输出" }
+Ok "后端就绪"
+
+try {
+    $status = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/agent-integration/model-status" -TimeoutSec 5
+    Write-Host ("模型状态: installed={0} automatic={1} mode={2}" -f $status.installed, $status.automatic, $status.mode)
+} catch { Write-Host "模型状态接口不可用（模块未装配到后端）" }
+
+# 5) 启动前端
+if (Test-PortBusy 5173) {
+    Write-Host "5173 已被占用，跳过前端启动（可能已在运行）" -ForegroundColor Yellow
+} else {
+    $frontProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c","npm.cmd run dev" -WorkingDirectory $frontend -PassThru
+    Write-Host "前端已启动 (PID $($frontProc.Id))"
+}
+
+Write-Host ""
+Ok "全部启动完成"
+Write-Host "后端:  http://127.0.0.1:8765/   （新窗口运行，关闭窗口即停止）"
+Write-Host "前端:  http://127.0.0.1:5173/   （新窗口运行，关闭窗口即停止）"
+Write-Host "模型设置: 打开前端 -> 入口 -> 真实联机 -> 侧栏「模型设置」填写 Key 等"

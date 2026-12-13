@@ -139,17 +139,22 @@ class ActiveRunner:
         trigger_drought(self.world, duration_ticks)
 
 
-def run_headless(config: RunConfig, *, end_tick: int = 12000, policy=None, on_step=None):
+def run_headless(config: RunConfig, *, end_tick: int = 12000, policy=None, on_step=None,
+                 auto_agents: bool = True):
     """Advance the real engine without sockets, wall clock or online models.
 
     Optional policy(observation) yields (channel, payload) decisions on 0.5s
     boundaries. No callback receives the mutable world. on_step(tick, events)
     can stream the same structured event records to a recorder.
+    auto_agents controls resident fallback only; physics and wildlife still advance.
     """
     from .simulation import observation, snapshot, step, submit_action
+    if type(auto_agents) is not bool:
+        raise ValueError("auto_agents must be a boolean")
     if config.scenario != "full":
         raise ValueError("headless experiments require the full scenario")
     world = config.create_world("headless", end_tick=end_tick)
+    world.auto_agents = auto_agents
     while not world.finished:
         config.apply_reference(world)
         if policy is not None and world.tick_id % 10 == 0:

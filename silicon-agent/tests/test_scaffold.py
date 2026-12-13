@@ -46,6 +46,10 @@ IMPLEMENTED_WEEK36_FILES = {
     'llm/config.py', 'llm/facade.py', 'llm/provider.py', 'llm/prompts.py',
     'llm/parser.py', 'llm/scheduler.py', 'llm/budget.py', 'llm/retry.py',
     'llm/fallback.py', 'cli.py', '__main__.py',
+    # Explicit approval: trusted startup composition and default-off bounded submit.
+    'integration/startup.py', 'integration/automatic_runtime.py',
+    # Explicit approval: per-agent LLM strategy (personality prompts + legal menu).
+    'llm/strategy_prompts.py', 'policies/strategy_menu.py',
 }
 
 PENDING_ENTRYPOINTS = (

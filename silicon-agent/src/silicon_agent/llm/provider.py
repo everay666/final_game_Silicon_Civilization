@@ -78,7 +78,7 @@ class SDKProvider:
         self.environ = os.environ if environ is None else environ
 
     async def generate(self, request: LLMRequest) -> ProviderResult:
-        key = self.environ.get(self.profile.env_key)
+        key = self.profile.api_key or self.environ.get(self.profile.env_key)
         if not key:
             raise ProviderFailure("missing_credentials")
         try:
@@ -105,19 +105,70 @@ class SDKProvider:
         elif self.transport is not None:
             import httpx
             options["http_client"] = httpx.AsyncClient(transport=self.transport)
+        usage = None
+        fragments = []
+        length = 0
+        finished = False
+        valid = True
         async with AsyncOpenAI(**options) as client:
-            response = await client.chat.completions.create(
+            stream = await client.chat.completions.create(
                 model=request.model,
                 messages=[{"role": "system", "content": request.prompt.system_text},
                           {"role": "user", "content": request.prompt.user_text}],
                 max_completion_tokens=request.max_output_tokens,
                 response_format={"type": "json_object"},
+                stream=True,
             )
-        usage = getattr(response, "usage", None)
-        choices = getattr(response, "choices", None) or []
-        message = getattr(choices[0], "message", None) if len(choices) == 1 else None
-        text = (getattr(message, "content", None) if message and not getattr(message, "tool_calls", None)
-                and not getattr(message, "refusal", None) else None)
+            # Close on cancellation/partial output. No gateway-specific stream_options.
+            try:
+                async with stream:
+                    async for chunk in stream:
+                        chunk_usage = getattr(chunk, "usage", None)
+                        if chunk_usage is not None:
+                            usage = chunk_usage
+                        choices = getattr(chunk, "choices", None)
+                        if choices == [] and chunk_usage is not None:
+                            continue
+                        if not isinstance(choices, list) or len(choices) != 1:
+                            valid = False
+                            continue
+                        choice = choices[0]
+                        delta = getattr(choice, "delta", None)
+                        if (type(getattr(choice, "index", None)) is not int
+                                or choice.index != 0 or delta is None):
+                            valid = False
+                            continue
+                        content = getattr(delta, "content", None)
+                        reason = getattr(choice, "finish_reason", None)
+                        if (getattr(delta, "tool_calls", None) is not None
+                                or getattr(delta, "function_call", None) is not None
+                                or getattr(delta, "refusal", None) is not None
+                                or getattr(delta, "role", None) not in (None, "assistant")):
+                            valid = False
+                        if content is not None:
+                            if not isinstance(content, str) or finished:
+                                valid = False
+                            elif valid:
+                                length += len(content)
+                                if length > 12000:
+                                    valid = False
+                                    fragments.clear()
+                                else:
+                                    fragments.append(content)
+                        if reason is not None:
+                            if finished or reason != "stop":
+                                valid = False
+                            finished = True
+            except Exception as exc:
+                import httpx
+                if isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)):
+                    raise ProviderFailure("stream_interrupted") from None
+                failure = classify_error(exc)
+                if failure.retryable:
+                    # A stream already opened: no retry of a possibly billable reply.
+                    raise ProviderFailure("stream_interrupted") from None
+                raise
+        text = "".join(fragments) if valid and finished else None
         details = getattr(usage, "prompt_tokens_details", None) if usage else None
         return ProviderResult(text, _tokens(getattr(usage, "prompt_tokens", None)),
                               _tokens(getattr(usage, "completion_tokens", None)),

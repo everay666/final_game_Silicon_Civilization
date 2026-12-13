@@ -127,20 +127,23 @@ def _local(args, environ: Mapping[str, str] | None) -> dict:
 # An explicit output projection, not a dump of arbitrary successful HTTP bodies.
 # Error bodies are never parsed. Unknown fields (including nested message/error,
 # config, headers, prompt, response and credentials) cannot reach the terminal.
-_BOOL_FIELDS = {"installed", "automatic", "model", "eligible", "shared_budget", "off", "ready"}
+_BOOL_FIELDS = {"installed", "automatic", "model", "eligible", "shared_budget", "off", "ready", "enabled"}
 _NUMBER_FIELDS = {
     "request_cache", "request_cache_limit", "expires_tick", "bridge_attempts", "bridge_attempt",
     "sim_time", "wall_time", "model_accepted_at", "applied_sim_time", "tick_id", "attempt",
     "input_tokens", "output_tokens", "submitted_at_sim_time", "accepted_at_sim_time",
     "submitted_at_wall_time", "received_at_wall_time", "cache_read_input_tokens",
     "cache_creation_input_tokens", "thoughts_tokens", "total_tokens", "quota",
+    "dispatched_steps", "completed_steps", "max_steps_per_run", "poll_interval_seconds",
+    "max_wall_seconds_per_run",
 }
 _ID_FIELDS = {"run_id", "agent_id", "request_id", "topic_id", "command_id", "proposal_id",
-              "target_id", "evidence_id", "application_id", "alliance_id", "provider_request_id"}
-_CODE_FIELDS = {"source", "reason", "reason_code", "error_code", "fallback_reason", "stage"}
+              "target_id", "evidence_id", "application_id", "alliance_id", "provider_request_id", "profile", "pending_request_id", "last_request_id"}
+_CODE_FIELDS = {"source", "reason", "reason_code", "error_code", "fallback_reason", "stage", "last_source", "last_reason", "stop_reason"}
 _ENUM_FIELDS = {
-    "mode": {"explicit-single-shot", "preview", "suggest", "submit"},
+    "mode": {"explicit-single-shot", "automatic-submit", "preview", "suggest", "submit"},
     "status": {"IDLE", "READY", "RUNNING", "PAUSED", "FINISHED"},
+    "state": {"waiting_run", "disabled", "stopped", "pending", "not_ready", "waiting_candidates", "closed"},
     "action": {"apply", "accept", "join", "leave", "propose", "vote"},
     "kind": {"quota", "expel", "admit"}, "resource": {"food", "water"},
     "vote": {"yes", "no", "abstain"},
@@ -148,7 +151,7 @@ _ENUM_FIELDS = {
              "decision_discarded", "decision_result", "ack", "command_ack"},
     "schema_version": {"model-stages-v2", "model-native-usage-v2"},
 }
-_OBJECT_FIELDS = {"result", "payload", "fallback", "decision_result"}
+_OBJECT_FIELDS = {"result", "payload", "fallback", "decision_result", "automatic_detail"}
 _LIST_FIELDS = {"candidates", "records", "stages", "native_usage"}
 
 

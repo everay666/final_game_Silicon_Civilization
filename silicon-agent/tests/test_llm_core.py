@@ -49,15 +49,29 @@ def decide(facade, **kwargs):
     ("max_retries", 2), ("max_retries", -1), ("max_retries", True),
     ("max_output_tokens", 301), ("max_output_tokens", 0), ("max_output_tokens", True),
     ("max_input_characters", 12001), ("max_concurrency", 3),
-    ("max_requests_per_run", 101), ("timeout_wall_seconds", 15.01),
+    ("max_requests_per_run", 241), ("timeout_wall_seconds", 15.01),
     ("timeout_wall_seconds", float("nan")), ("enabled", "true"),
-    ("driver", "arbitrary-package"), ("api_key", "secret"),
+    ("driver", "arbitrary-package"),
     ("base_url", "https://key@example.com/v1"), ("base_url", "https://x/v1?key=secret"),
     ("env_key", "not an env var"),
 ])
 def test_strict_profile_limits(field, value):
     with pytest.raises(ValidationError):
         LLMProfile(**{field: value})
+
+
+def test_explicit_api_key_is_valid_but_rejects_control_characters():
+    assert LLMProfile(api_key="secret").api_key == "secret"
+    for bad in ("line\nbreak", "tab\tkey", "\r"):
+        with pytest.raises(ValidationError):
+            LLMProfile(api_key=bad)
+
+
+def test_explicit_api_key_satisfies_credentials_without_environment():
+    profile = LLMProfile(enabled=True, provider="p", model="m", env_key="NOT_SET_ANYWHERE",
+                         api_key="secret", driver="openai")
+    status = profile_status(profile, {})
+    assert "missing_credentials" not in status["reasons"]
 
 
 def test_legacy_limits_import_and_enforcement():

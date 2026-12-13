@@ -89,7 +89,7 @@ env_key = "TEST_CREDENTIAL_ENV"
 
 
 @pytest.mark.parametrize("text", [
-    '[profiles.default]\napi_key = "' + SECRET + '"',
+    '[profiles.default]\nmax_concurrency = "' + SECRET + '"',
     '[profiles.default]\ndriver = "' + SECRET + '"',
     '[profiles.default]\nmax_retries = "' + SECRET + '"',
     '[profiles.default]\nbase_url = "https://user:' + SECRET + '@example.com"',
@@ -103,6 +103,16 @@ def test_invalid_toml_never_displays_validation_input(toml_memory, text):
     toml_memory(text)
     code, result, requests = invoke(["config", "validate", "--config", "in-memory.toml"])
     assert code == 2 and result == {"ok": False, "code": "config_invalid"} and requests == []
+
+
+def test_config_with_api_key_validates_but_secret_never_printed(toml_memory):
+    toml_memory('[profiles.default]\nenabled = true\napi_key = "' + SECRET + '"\n')
+    code, result, requests = invoke(["config", "validate", "--config", "in-memory.toml"])
+    assert code == 0 and requests == []
+    assert SECRET not in json.dumps(result)
+    code, result, requests = invoke(["config", "status", "--config", "in-memory.toml"])
+    assert code == 0 and requests == []
+    assert SECRET not in json.dumps(result)
 
 
 def test_unreadable_config_does_not_echo_filename(monkeypatch):
@@ -205,6 +215,30 @@ def test_argument_failures_are_generic_and_never_echo_values(arguments):
 def test_invalid_identifiers_rejected_locally(flag):
     code, result, requests = invoke(STEP + [flag, "bad/id"])
     assert code == 2 and result["code"] == "invalid_identifier" and requests == []
+
+
+def test_automatic_status_retains_safe_counters_and_removes_private_fields():
+    detail = {
+        "enabled": True, "profile": "default", "mode": "submit", "state": "pending",
+        "run_id": "run-1", "dispatched_steps": 1, "completed_steps": 0,
+        "max_steps_per_run": 3, "poll_interval_seconds": 0.5,
+        "max_wall_seconds_per_run": 300.0, "pending_request_id": "auto_123_1",
+        "last_request_id": "auto_123_1", "last_source": None,
+        "last_reason": None, "stop_reason": None,
+    }
+
+    def handler(request):
+        assert request.method == "GET" and request.url.path.endswith("/model-status")
+        return httpx.Response(200, json={
+            "automatic": True, "mode": "automatic-submit",
+            "automatic_detail": {**detail, "config": SECRET, "base_url": SECRET,
+                                 "api_key": SECRET, "message": SECRET},
+        })
+
+    code, result, requests = invoke(["status"], handler=handler)
+    assert code == 0 and len(requests) == 1
+    assert result["data"] == {"automatic": True, "mode": "automatic-submit",
+                              "automatic_detail": detail}
 
 
 def test_records_are_read_only_filtered_and_sanitized():

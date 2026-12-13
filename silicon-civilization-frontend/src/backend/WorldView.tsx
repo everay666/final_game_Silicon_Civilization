@@ -2,15 +2,17 @@ import { number, position } from './dto';
 import type { BackendSnapshot, Resident } from './dto';
 
 export const roleColors: Record<string, string> = { selfish: '#ef8a74', generous: '#7bc7a4', fair: '#78aefa', punisher: '#d7a6ed' };
-export function WorldView({ snapshot, selected, onSelect }: { snapshot: BackendSnapshot; selected: string | null; onSelect: (id: string) => void }) {
+export function WorldView({ snapshot, selected, onSelect, thinking = null }: { snapshot: BackendSnapshot; selected: string | null; onSelect: (id: string) => void; thinking?: string | null }) {
   const s = snapshot;
   if (!number(s.width) || !number(s.height) || s.width <= 0 || s.height <= 0) return <div className="backend-map-unavailable">后端未提供有效地图尺寸；不推测坐标范围。居民仍可从列表选择。</div>;
   const width = s.width; const height = s.height;
   const missing = s.agents.filter(agent => !position(agent.position)).length;
   function resident(agent: Resident) {
     if (!position(agent.position)) return null;
+    const isThinking = thinking === agent.id;
     return <g key={agent.id} transform={`translate(${agent.position[0]} ${agent.position[1]})`} role="button" tabIndex={0} aria-label={`选择居民 ${agent.id}`} onClick={() => onSelect(agent.id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(agent.id); } }}>
-      <title>{agent.id} · {agent.action ?? '行动未提供'} · alive={String(agent.alive ?? '未提供')}</title>
+      <title>{agent.id} · {agent.action ?? '行动未提供'} · alive={String(agent.alive ?? '未提供')}{isThinking ? ' · 模型思考中' : ''}</title>
+      {isThinking && <><circle className="backend-thinking-halo" r="1.05" fill="none" stroke="#ffd479" strokeWidth=".09"/><text y={-1.15} textAnchor="middle" fontSize=".42" fill="#ffd479" stroke="none">思考中…</text></>}
       <circle r={selected === agent.id ? .72 : .57} fill={agent.alive === false ? '#737d87' : roleColors[agent.personality ?? ''] ?? '#c8d3dd'} stroke={selected === agent.id ? '#ffffff' : '#101b2b'} strokeWidth={selected === agent.id ? .14 : .07}/>
       <text y={-0.85} textAnchor="middle" fontSize=".48" fill="#fff" stroke="none">{agent.id}</text>
     </g>;

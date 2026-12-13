@@ -4,6 +4,7 @@
 
 - **[Week3–Week6当前交接与真实测试结果](<WEEK03_06.md>)**：711项陈模块、37项原后端回归通过；30场工程检查通过但全部320模拟秒全灭。
 - **[已确认规则和两文件守卫后续授权](<WEEK03_06_CONFIRMED_HANDOFF.md>)**。
+- **[模型启动配置、OpenAI 流式与默认关闭的自动提交](<MODEL_STARTUP_AUTOMATIC.md>)**：原入口环境变量装配、RUNNING 门控、有界 submit；最新验证见测试记录。
 - **[三SDK配置、CLI与可信后端装配](<WEEK05_CLI.md>)**、[默认关闭模板](<../configs/llm.example.toml>)。
 - [Week2历史规则与验证](<WEEK02.md>)。下方早期索引保留作追溯，实际状态以上述当前交接为准。
 

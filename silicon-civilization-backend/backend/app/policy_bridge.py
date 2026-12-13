@@ -6,18 +6,23 @@ from uuid import uuid4
 
 from .service import Command, ControlError
 
-Adapter = Callable[[dict], Awaitable[dict | None]]
+# The adapter may return a bare payload dict (legacy: governance channel) or an
+# explicit (channel, payload) tuple for physical/governance/message routing.
+AdapterResult = dict | tuple[str, dict] | None
+Adapter = Callable[[dict], Awaitable[AdapterResult]]
+CHANNELS = frozenset({"physical", "governance", "message"})
 
 
 class PolicyBridge:
-    """Submit bounded governance results for a currently active run.
+    """Submit bounded per-agent decisions for a currently active run.
 
     The injected teammate adapter owns prompts, SDK credentials and parsing.
-    It receives a detached AgentObservation and returns one governance payload,
-    or None. Timeout/failure leaves the ordinary code behavior in place.
+    It receives a detached AgentObservation and returns one decision payload
+    (governance by default) or an explicit (channel, payload) tuple, or None.
+    Timeout/failure leaves the ordinary code behavior in place.
     """
 
-    def __init__(self, service, *, concurrency=2, per_run=100, timeout=15.0):
+    def __init__(self, service, *, concurrency=2, per_run=240, timeout=15.0):
         if concurrency < 1 or per_run < 1 or timeout <= 0:
             raise ValueError("invalid policy budgets")
         self.service = service
@@ -28,16 +33,19 @@ class PolicyBridge:
         self._issued = 0
         self._tasks = {}
 
-    def schedule(self, agent_id: str, adapter: Adapter, *, ttl_ticks: int = 200):
+    def schedule(self, agent_id: str, adapter: Adapter, *, ttl_ticks: int = 200,
+                 decision_guard: Callable[[], bool] | None = None,
+                 channel: str | None = None):
         state = self.service.snapshot
         run_id = state["run_id"]
         if self._run_id != run_id:
             for task in self._tasks.values():
                 task.cancel()
             self._run_id, self._issued = run_id, 0
-        if (state["scenario"] != "full" or state["status"] != "RUNNING"
-                or state["quota_mode"] != "negotiated"):
-            raise ValueError("async adapter requires running negotiated mode")
+        if state["scenario"] != "full" or state["status"] != "RUNNING":
+            raise ValueError("async adapter requires a running full scenario")
+        if channel is not None and channel not in CHANNELS:
+            raise ValueError("unknown decision channel")
         if type(ttl_ticks) is not int or not 1 <= ttl_ticks <= 1200:
             raise ValueError("ttl_ticks must be 1..1200")
         key = (run_id, agent_id)
@@ -46,12 +54,14 @@ class PolicyBridge:
         observation = self.service.observation(run_id, agent_id)
         self._issued += 1
         task = asyncio.create_task(self._execute(run_id, agent_id, observation, adapter,
-                                                 state["tick_id"] + ttl_ticks))
+                                                 state["tick_id"] + ttl_ticks, decision_guard,
+                                                 channel))
         self._tasks[key] = task
         task.add_done_callback(lambda done: self._tasks.pop(key, None))
         return task
 
-    async def _execute(self, run_id, agent_id, observation, adapter, expires_tick):
+    async def _execute(self, run_id, agent_id, observation, adapter, expires_tick, decision_guard=None,
+                       channel=None):
         try:
             result = await asyncio.wait_for(adapter(observation), self.timeout)
         except TimeoutError:
@@ -61,16 +71,25 @@ class PolicyBridge:
                     "reason": type(exc).__name__}
         if result is None:
             return {"type": "adapter_no_action", "run_id": run_id, "agent_id": agent_id}
-        if not isinstance(result, dict):
+        if isinstance(result, tuple):
+            if len(result) != 2 or result[0] not in CHANNELS or not isinstance(result[1], dict):
+                return {"type": "adapter_invalid_result", "run_id": run_id, "agent_id": agent_id}
+            selected_channel, payload = result
+        elif isinstance(result, dict):
+            selected_channel, payload = "governance", result
+        else:
             return {"type": "adapter_invalid_result", "run_id": run_id, "agent_id": agent_id}
+        if channel is not None and selected_channel != channel:
+            return {"type": "adapter_invalid_result", "run_id": run_id, "agent_id": agent_id,
+                    "reason": "channel_mismatch"}
         state = self.service.snapshot
         if state["run_id"] != run_id:
             return {"type": "decision_discarded", "run_id": run_id, "agent_id": agent_id, "reason": "run_closed"}
         try:
             return await self.service.submit(Command(
                 run_id, uuid4().hex, state["control_version"], "decision",
-                payload={"agent_id": agent_id, "channel": "governance", "payload": result,
-                         "expires_tick": expires_tick}))
+                payload={"agent_id": agent_id, "channel": selected_channel, "payload": payload,
+                         "expires_tick": expires_tick}, decision_guard=decision_guard))
         except ControlError as exc:
             return {"type": "decision_rejected", "run_id": run_id, "agent_id": agent_id, "reason": exc.code}
 

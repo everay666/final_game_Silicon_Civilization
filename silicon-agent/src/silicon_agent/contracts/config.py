@@ -1,4 +1,6 @@
-"""Configuration contracts. Credentials are environment references, never values."""
+"""Configuration contracts. Credentials default to environment references; the
+optional explicit api_key field may hold a value written by the local settings
+API. It is write-only over HTTP and must never appear in status projections."""
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -12,7 +14,7 @@ class LLMLimits(ContractModel):
     """Legacy import retained, with the approved ceilings now enforced."""
 
     max_concurrency: int = Field(strict=True, ge=1, le=2)
-    max_requests_per_run: int = Field(strict=True, ge=1, le=100)
+    max_requests_per_run: int = Field(strict=True, ge=1, le=240)
     max_output_tokens: int = Field(strict=True, ge=1, le=300)
     timeout_wall_seconds: float = Field(strict=True, gt=0, le=15, allow_inf_nan=False)
     max_retries: int = Field(strict=True, ge=0, le=1)
@@ -28,9 +30,11 @@ class LLMProfile(ContractModel):
     provider: str = ""
     model: str = ""
     env_key: str = Field(default="", validation_alias=AliasChoices("env_key", "envKey"))
+    api_key: str = Field(default="", max_length=512,
+                         validation_alias=AliasChoices("api_key", "apiKey"))
     base_url: str | None = None
     max_concurrency: int = Field(default=2, ge=1, le=2)
-    max_requests_per_run: int = Field(default=100, ge=1, le=100)
+    max_requests_per_run: int = Field(default=240, ge=1, le=240)
     max_output_tokens: int = Field(default=300, ge=1, le=300)
     max_input_characters: int = Field(default=12000, ge=1, le=12000)
     timeout_wall_seconds: float = Field(default=13.5, gt=0, le=15, allow_inf_nan=False)
@@ -49,6 +53,13 @@ class LLMProfile(ContractModel):
         import re
         if value and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
             raise ValueError("env_key must name an environment variable")
+        return value
+
+    @field_validator("api_key")
+    @classmethod
+    def key_without_controls(cls, value: str) -> str:
+        if any(ord(character) < 32 for character in value):
+            raise ValueError("api_key must not contain control characters")
         return value
 
     @field_validator("base_url")

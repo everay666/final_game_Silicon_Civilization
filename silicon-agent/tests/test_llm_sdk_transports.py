@@ -57,6 +57,24 @@ def success_body(driver, *, text=OUTPUT, usage=True):
     return body
 
 
+def success_response(driver, *, text=OUTPUT, usage=True):
+    body = success_body(driver, text=text, usage=usage)
+    if driver != "openai":
+        return httpx.Response(200, json=body)
+    base = {"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1,
+            "model": "test-model"}
+    chunks = [
+        {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": text},
+                              "finish_reason": None}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    if usage:
+        chunks.append({**base, "choices": [], "usage": body["usage"]})
+    sse = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks)
+    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                          content=(sse + "data: [DONE]\n\n").encode())
+
+
 def make_provider(driver, handler):
     return SDKProvider(LLMProfile(enabled=True, driver=driver, provider="controlled",
                                  model="test-model", env_key="CONTROLLED_KEY",
@@ -77,6 +95,8 @@ def test_official_native_mapping_and_output_cap(driver):
             assert body["max_completion_tokens"] == 300
             assert "max_tokens" not in body
             assert body["response_format"] == {"type": "json_object"}
+            assert body["stream"] is True
+            assert "stream_options" not in body
             assert [m["role"] for m in body["messages"]] == ["system", "user"]
         elif driver == "anthropic":
             assert req.url.path.endswith("/v1/messages")
@@ -89,7 +109,7 @@ def test_official_native_mapping_and_output_cap(driver):
             assert body["generationConfig"]["responseMimeType"] == "application/json"
             assert body["systemInstruction"]["parts"][0]["text"]
             assert "messages" not in body
-        return httpx.Response(200, json=success_body(driver))
+        return success_response(driver)
     result = asyncio.run(make_provider(driver, handler).generate(request()))
     assert len(seen) == 1 and result.text == OUTPUT
     assert result.input_tokens == 21 and result.output_tokens == 8
@@ -126,7 +146,7 @@ def test_official_sdk_hidden_retries_disabled_and_errors_sanitized(driver, statu
 def test_official_usage_unknown_and_invalid_text_preserved_for_validation(driver):
     require_sdk(driver)
     def handler(req):
-        return httpx.Response(200, json=success_body(driver, text="bad-json", usage=False))
+        return success_response(driver, text="bad-json", usage=False)
     result = asyncio.run(make_provider(driver, handler).generate(request()))
     assert result.text == "bad-json" and result.input_tokens is None and result.output_tokens is None
 

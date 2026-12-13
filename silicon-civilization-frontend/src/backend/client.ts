@@ -1,5 +1,5 @@
 import { parseSnapshot, record } from './dto.ts';
-import type { BackendSnapshot, EventPage, IntegrationStatus, MockPayload, MockResult, Observation, RunSettings } from './dto.ts';
+import type { BackendSnapshot, EventPage, IntegrationStatus, JsonRecord, MockPayload, MockResult, Observation, RunSettings } from './dto.ts';
 import { creationPayload } from './dto.ts';
 
 export class ApiError extends Error {
@@ -33,6 +33,46 @@ export async function controlRun(run: string, body: ControlRequest): Promise<Bac
 export const eventPage = (run: string, after = 0) => request<EventPage>(`/api/runs/${part(run)}/events?after=${after}&limit=600`);
 export const observation = (run: string, agent: string, signal?: AbortSignal) => request<Observation>(`/api/runs/${part(run)}/agents/${part(agent)}/observation`, { signal });
 export const integrationStatus = (signal?: AbortSignal) => request<IntegrationStatus>('/api/agent-integration/status', { signal });
+export interface ModelSettings {
+  profile: string; configured: boolean; enabled: boolean;
+  driver: string | null; provider: string | null; model: string | null; base_url: string | null;
+  has_key: boolean; ready: boolean; reasons: string[]; automatic: boolean; persisted?: boolean;
+}
+export const modelSettings = () => request<ModelSettings>('/api/agent-integration/model-settings');
+export const updateModelSettings = (body: { driver?: string; provider?: string; model?: string; base_url?: string; api_key?: string }) =>
+  request<ModelSettings>('/api/agent-integration/model-settings', { method: 'POST', body: JSON.stringify(body) });
+
+// Per-agent automatic dispatcher observability (read-only, no credentials).
+export interface AgentDecisionDetail {
+  personality?: string; dispatches?: number; last_request_id?: string | null;
+  last_sim_time?: number | null; last_channel?: string | null; last_source?: string | null;
+  last_action?: string | null; last_payload?: JsonRecord | null; last_latency_wall_ms?: number | null;
+  thinking?: boolean;
+}
+export interface AutomaticDetail {
+  enabled: boolean; profile: string; mode: string; state: string; run_id: string | null;
+  dispatched_steps: number; completed_steps: number; max_steps_per_run: number;
+  poll_interval_seconds: number; max_wall_seconds_per_run: number;
+  pending_request_id: string | null; last_request_id: string | null;
+  last_source: string | null; last_reason: string | null; stop_reason: string | null;
+  thinking_agent_id?: string | null; agent_detail?: Record<string, AgentDecisionDetail>;
+}
+export interface ModelStatus {
+  installed: boolean; automatic: boolean; model: boolean; mode: string; run_id: string;
+  automatic_detail: AutomaticDetail; profiles: string[]; eligible: boolean; reason: string | null;
+  status: string; request_cache: number; request_cache_limit: number;
+  shared_budget: boolean; budget_attempts: number | null; runtime_error: string | null;
+}
+export interface ModelStageRecord extends JsonRecord {
+  run_id: string; request_id: string; agent_id: string; stage: string;
+  sim_time: number | null; wall_time: number; source?: string | null;
+  topic_id?: string | null; expires_tick?: number | null; command_id?: string | null;
+  reason_code?: string | null; model_accepted_at?: number | null; bridge_attempt?: number | null;
+  proposal_id?: string | null;
+}
+export interface ModelRecordsExport { run_id: string; records: JsonRecord[]; stages: ModelStageRecord[]; native_usage: JsonRecord[] }
+export const modelStatus = () => request<ModelStatus>('/api/agent-integration/model-status');
+export const modelRecords = (runId: string) => request<ModelRecordsExport>(`/api/agent-integration/model-records?run_id=${part(runId)}`);
 export const mockStep = (run_id: string, agent_id: string, request_id: string, payload: MockPayload) => request<MockResult>('/api/agent-integration/steps', { method: 'POST', body: JSON.stringify({ run_id, agent_id, request_id, payload, ttl_ticks: 200 }) });
 export const requestId = () => `ui_${crypto.randomUUID().replaceAll('-', '_')}`;
 export const exportUrl = (run: string) => `/api/runs/${part(run)}/export`;

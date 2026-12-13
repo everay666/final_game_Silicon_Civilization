@@ -1,3 +1,0 @@
-[profiles.default]
-driver="openai"
-envKey="KEY_NAME"

@@ -5,6 +5,7 @@ venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+pytest-of-*/
 *.egg-info/
 
 # JavaScript dependencies, caches, and build output
@@ -30,6 +31,10 @@ runs/
 .env.*
 !.env.example
 !.env.*.example
+
+# Local model profiles may contain private endpoints or credentials
+llm.local.toml
+llm.*.local.toml
 
 # Operating-system metadata
 .DS_Store

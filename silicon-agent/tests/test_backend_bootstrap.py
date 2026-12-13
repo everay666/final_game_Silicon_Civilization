@@ -29,7 +29,7 @@ def test_absent_module_preserves_original_backend_and_acceptance_page():
 
 def test_broken_installed_module_does_not_silently_fall_back():
     with patch.object(main, 'find_spec', return_value=object()), patch(
-        'silicon_agent.integration.backend_runtime.install',
+        'silicon_agent.integration.startup.install',
         side_effect=RuntimeError('broken installed integration'),
     ):
         with pytest.raises(RuntimeError, match='broken installed integration'):
@@ -38,7 +38,7 @@ def test_broken_installed_module_does_not_silently_fall_back():
 
 def test_missing_installed_runtime_dependency_does_not_silently_fall_back():
     with patch.object(main, 'find_spec', return_value=object()), patch(
-        'silicon_agent.integration.backend_runtime.install',
+        'silicon_agent.integration.startup.install',
         side_effect=ModuleNotFoundError('missing installed runtime dependency'),
     ):
         with pytest.raises(ModuleNotFoundError, match='missing installed runtime dependency'):

@@ -40,6 +40,8 @@ env_key = "SILICON_LLM_API_KEY" # 环境变量名称，不是 Key 值
 
 ## 2. 后端必须在受信任启动阶段加载 profile
 
+**新增原入口装配：** 现在可以通过 `SILICON_LLM_CONFIG` 在原启动入口加载 TOML，不必另写装配入口。默认仍不自动调用；明确开启 `SILICON_LLM_AUTO_SUBMIT=1` 后才由后端自动 submit。六个环境变量、RUNNING 门控、预算/生命周期及 OpenAI 流式规则见[最新说明](<MODEL_STARTUP_AUTOMATIC.md>)。下面保留的 Python `install` 示例是可选编程装配，不再是唯一办法；自动开启时不需要逐次 CLI 确认，但所有手动 suggest/submit 仍必须 `--confirm-network`。
+
 **CLI 的 `--config` 只用于本地校验，不会把文件发送、安装或配置到已运行的后端。** 开启新模型路径需要后端装配者在服务器开始 lifespan 之前执行下列组合；本 CLI 不修改后端文件：
 
 ```python

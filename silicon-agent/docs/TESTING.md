@@ -1,6 +1,75 @@
-# 验证记录：当前Week3–Week6及历史Week1
+# 验证记录：启动装配、流式、自动提交、网页设置与每居民策略，以及历史验收
 
-## 当前：Week3–Week6
+## 当前：每居民 LLM 策略（2026-12-13）
+
+应要求按「方案 A+C」实现**每个居民一个 LLM 策略决策**：单网关模型 + 四套性格提示词（selfish/generous/fair/punisher）+ 每居民轮转派发器；每位居民只看自己的真实局部观察做无状态决策，从合法候选菜单（物理移动/采集/休息/攻击/抢夺、治理申请/表决/提案/配额、消息求助/给予）中选一个；**四档规则全部运行**（配额/提案只在协商模式有合法候选时出现）。节奏：每居民 5 模拟秒冷却；预算契约放宽为每局最多 240 次 SDK 尝试（并发仍 2）、每居民每局最多 20 次派发。全部仍走原 ModelRuntime→PolicyBridge→Service 执行守卫与撤销链；后端只改适配层 [policy_bridge.py](<../../silicon-civilization-backend/backend/app/policy_bridge.py>)（显式通道 + 全模式门控），引擎/物理规则未动。
+
+| 实际执行 | 结果与限制 |
+| --- | --- |
+| 本模块全量 `pytest tests -q -p no:cacheprovider --capture=sys` | **846 passed / 0 failed / 0 skipped / 1 warning**，30.60s，退出0（完全权限下按默认临时目录运行；较上轮 +5 项策略测试） |
+| [每居民策略](<../tests/test_agent_strategy.py>) | **5 passed**：四套性格提示词共守严格输出契约；候选菜单合法且治理候选优先、同 tick 幂等；派发使用该居民自己的性格提示词；5 秒冷却轮转（冻结时钟验证轮换到另一居民）；每居民 2 次上限用尽后继续服务其他居民（不提前停局）。已包含在846项中 |
+| [自动调度器](<../tests/test_model_automatic.py>) | **50 passed**（原49 + 1新增：四档资格下物理候选确实被提供并完成派发）；既有墙钟/暂停队列撤销/启动前取消等竞态全部保持 |
+| 预算契约 | `SharedBudget`/`LLMLimits`/`LLMProfile.max_requests_per_run` 与 `AutomaticModelConfig.max_steps_per_run` 上限 100→240；`admit/start_attempt` 冷却改为参数（策略路径 5 模拟秒，治理路径仍 30）；严格边界测试同步更新（101→241 等） |
+| 原后端独立 `pytest backend/tests` | **50 passed / 9 failed / 7 subtests passed / 1 warning**；9 项仍是 `ExperimentTest` 的系统临时目录环境失败（`No usable temporary directory found`），与策略改动无关；把 TEMP 指到工作区后临时目录创建成功但实验运行仍产出 metrics=None（更深的环境问题，未进一步追查），基线失败名单与本轮改动前一致 |
+| 差异检查 | `git diff --check` 退出0；仅 Git 的 LF/CRLF 转换提示 |
+
+### 设计要点与边界
+
+- 候选菜单每次决策用全新策略实例构建：引擎可能在同一 tick 内合法改变观察（决策应用会改行动状态），无状态构建保证菜单幂等且不会触发跨调用会话守卫。
+- 选项用「语义键」重验（治理=全量相等；物理/消息=通道+动作+目标+资源）：世界在模型调用期间继续推进时，金额类字段变化不会让合法决策被误杀；引擎本身仍做最终合法性校验。
+- 去重只作用于治理议题（投票/提案一次性）；物理/消息动作靠 5 秒冷却与引擎校验防滥用，不会出现「同一节点只能采一次」的错误去重。
+- 一键脚本现在把 `SILICON_LLM_AUTO_MAX_STEPS=240`、`SILICON_LLM_AUTO_MAX_WALL_SECONDS=3600`，生成的配置 `max_requests_per_run=240`；本机 `llm.local.toml` 的默认 profile 已同步为 240。
+- 所有测试仍为受控离线 provider；**没有**用真实密钥调用真实网关或产生费用。性格差异目前来自提示词，不是可证明的行为测量；真实网关行为与费用需首次真实运行才能确认。
+
+## 历史：网页模型设置（2026-12-13）
+
+应要求新增**网页模型设置**：真实后端观察页新增「模型设置」标签页，可填写 driver / model / base_url / api_key；保存后对运行中的后端立即生效，并写回本机 `llm.local.toml`（已被 .gitignore 忽略）。API Key 只写不回显：所有查询接口只给 `has_key` 布尔值，错误信息不回显输入，界面保存后清空输入框。改动只涉及 silicon-agent 内的运行时重构与设置接口、前端新增[面板](<../../silicon-civilization-frontend/src/backend/ModelSettings.tsx>)与一个标签页；原后端引擎未动，`backend/app/main.py` 未改。
+
+| 实际执行 | 结果与限制 |
+| --- | --- |
+| 本模块全量 `pytest tests -q -p no:cacheprovider --capture=sys` | **841 passed / 0 failed / 0 skipped / 1 warning**，20.91s，退出0；较上轮 +9 项（7 项设置接口 + 2 项 api_key 契约） |
+| [网页模型设置接口](<../tests/test_model_settings_api.py>) | **7 passed**；GET 不回显密钥、POST 立即生效并持久化、部分更新保留既有 Key、非法 base_url/控制字符 Key 拒绝且不回显、未配置 profile 返回 404、未安装集成无路由；已包含在841项中 |
+| 契约扩展 | `LLMProfile` 新增可选 `api_key` 字段（最多512字符、拒绝控制字符）；provider 优先用显式 `api_key`，否则回落 `env_key` 环境变量；CLI 投影不含 api_key，含密钥的配置可通过 `config validate/status` 且密钥不出现在输出 |
+| 前端构建 `npm run build` | **tsc -b + vite build 退出0**，2154 模块；1.3MB 主 chunk 提示是既有重型可视化依赖，非本轮引入 |
+| Python最低版本静态检查 | 本轮10个源码/测试文件通过 Python3.11 `ast.parse(feature_version=(3,11))`；实际运行3.13.16 |
+| 原后端根目录独立 `pytest backend/tests` | **50 passed / 9 failed / 7 subtests passed / 1 warning**，4.75s；9项仍是 `ExperimentTest.setUp` 的 `tempfile.TemporaryDirectory()` 在系统临时目录失败（`No usable temporary directory found`），未进入业务断言；与本次网页设置改动无关，也未修改这些后端测试 |
+| 差异检查 | `git diff --check` 退出0；仅 Git 的 LF/CRLF 转换提示 |
+
+### 权限过程记录
+
+本轮曾短暂处于 workspace-write 权限，pytest 的 `tmp_path`/`tempfile` 在系统临时目录与部分工作区目录上再次出现 `WinError 5` 拒绝访问；**没有**改 ACL、换测试临时目录或放宽测试。切换到完全权限后按默认方式全量运行通过（841项），原后端9项临时目录失败仍独立存在、如实保留。
+
+## 历史：启动装配、OpenAI 流式与 RUNNING 自动提交（2026-12-12）
+
+实现与启动说明见[本轮指南](<MODEL_STARTUP_AUTOMATIC.md>)。以下均在本模块 Python3.13.16 环境离线执行；没有读取私人配置/真实 Key、请求真实网关、产生模型费用、启动浏览器验收或修改原引擎。自动 submit 默认关闭，测试中的合法候选及成功来自受控夹具，不代表自然场景成效。
+
+| 实际执行 | 最终结果与限制 |
+| --- | --- |
+| 本模块全量 `pytest tests -q -p no:cacheprovider --capture=sys` | **832 passed / 0 failed / 0 skipped / 1 warning**，22.91s，退出0；既有 Starlette/AnyIO 弃用警告 |
+| [自动生命周期与竞态](<../tests/test_model_automatic.py>) | **49 passed**，1.85s；已包含在832项中，不重复相加 |
+| [OpenAI 流式](<../tests/test_llm_streaming.py>)与[三 SDK 受控协议](<../tests/test_llm_sdk_transports.py>) | 28+24项，已包含在832项中；MockTransport/受控流，不证明真实网关参数兼容性 |
+| [启动配置](<../tests/test_model_startup.py>) | 43项，已包含在832项中；合成临时 TOML、缺包/损坏装配边界，不扫描私人文件 |
+| 原后端根目录独立 `pytest backend/tests -q -p no:cacheprovider --capture=sys` | **50 passed / 9 failed / 7 subtests passed / 1 warning**，5.17s；9项全部在 `ExperimentTest.setUp` 的 `tempfile.TemporaryDirectory()` 失败：`No usable temporary directory found`，尚未进入各测试业务断言。不能称为原后端全绿 |
+| Python最低版本静态检查 | 本轮15个源码/测试文件均通过 Python3.11 `ast.parse(feature_version=(3,11))`；实际执行仍为3.13.16，不冒充3.11运行验收 |
+| 最终差异检查 | `git diff --check` 退出0；Git 的 LF/CRLF 转换提示不代表空白错误 |
+
+### 最终竞态修复与覆盖
+
+- 自动请求绑定绝对 monotonic deadline 与可撤销执行许可；模型调用前后及原 Service 的最终执行 guard 同步检查。`poll=60 / wall=1` 时实际 loop 等待最多剩余1秒；没有第二次 tick 的模型晚归或 Service 晚执行也不能越过截止写入。
+- `decision_queued → wall_limit/close → resume` 不应用世界决策；关闭分支在截止前、取消调用的同一个同步栈检查 guard 已失效，避免 deadline 或协程 finally 掩盖同步撤销缺失。
+- 连续3次底层协程首次运行前取消，确认零 SDK/预算尝试、居民占用释放；后续 preview/submit 可用。按 run + Task identity 清理，旧回调不能释放新 owner。
+- 保留原 TTL/恢复重验、手动幂等与共享预算；模型 `source=llm`，未知 usage 仍是 `null`。派发步骤、SDK 尝试、世界应用与治理成效不可混为一谈。
+- 最终独立只读复核确认上述 permit/deadline 及 owner 清理问题闭合；没有修改原 Service/Bridge/引擎来绕过守卫。
+
+### 过程与未覆盖项
+
+此前826项全量通过后，独立复核发现两项墙钟/暂停队列竞态及启动前取消占用泄漏，补修并新增6项后重新全量得到832项；旧墙钟用例仅同步模型/自动模块的假时钟，既有断言保留。旧入口 mock 的2处 use-site 与范围审计的2个新增模块白名单均精确更新，没有放宽其他文件审计。
+
+此前只读模式下的报告写盘/临时夹具阻塞，在切换完全权限后的模块全量运行已解除；**原后端独立9项临时目录失败仍存在**。先前权限诊断报告为无修复、`nextAction=stop`，未手动改权限、未改临时目录路径、未修改这些后端测试来伪造通过。原后端业务断言应在系统临时目录恢复可用后重跑。最初联合命令因工作目录不对出现7项 `backend` 导入收集错误，已改为分别从各自根目录执行，不计作通过。
+
+未验证真实网关/付费流、自然场景自动治理成功、正式实验、前端新开关或 Python3.11 实际运行。本轮原后端改动只限可选装配入口与原启动脚本的环境继承说明。
+
+## 历史：Week3–Week6
 
 实际Python3.13.16环境：陈模块全量 **711 passed / 0 failed / 0 skipped / 1 warning**（41.22秒），原后端独立 **37 passed / 0 failed / 0 skipped / 1 warning**（6.33秒）。既有Starlette/AnyIO弃用警告；官方SDK受控协议24项、CLI与Week5验收73项及执行守卫/生命周期重点39项均包含于711项，不重复相加。
 

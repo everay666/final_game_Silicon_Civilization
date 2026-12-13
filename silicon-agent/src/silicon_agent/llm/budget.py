@@ -17,8 +17,8 @@ class SharedBudget:
     def __init__(self, max_concurrency: int = 2, max_attempts_per_run: int = 100):
         if type(max_concurrency) is not int or not 1 <= max_concurrency <= 2:
             raise ValueError("max_concurrency must be 1..2")
-        if type(max_attempts_per_run) is not int or not 1 <= max_attempts_per_run <= 100:
-            raise ValueError("max_attempts_per_run must be 1..100")
+        if type(max_attempts_per_run) is not int or not 1 <= max_attempts_per_run <= 240:
+            raise ValueError("max_attempts_per_run must be 1..240")
         self.max_concurrency = max_concurrency
         self.max_attempts_per_run = max_attempts_per_run
         self._condition = asyncio.Condition()
@@ -47,21 +47,24 @@ class SharedBudget:
                 self._condition.notify_all()
 
     def admit(self, run_id: str, agent_id: str, topic_id: str, sim_time: float,
-              *, topic_ids: tuple[str, ...] = ()) -> str | None:
+              *, topic_ids: tuple[str, ...] = (),
+              cooldown_sim_seconds: float = 30.0) -> str | None:
         if any((run_id, agent_id, topic) in self._topics for topic in {topic_id, *topic_ids}):
             return "topic_duplicate"
         last = self._last.get((run_id, agent_id))
-        if last is not None and sim_time - last < 30:
+        if last is not None and sim_time - last < cooldown_sim_seconds:
             return "agent_cooldown"
         return None
 
     def start_attempt(self, run_id: str, agent_id: str, topic_id: str, sim_time: float,
                       *, first: bool, limit: int = 100,
-                      topic_ids: tuple[str, ...] = ()) -> str | None:
+                      topic_ids: tuple[str, ...] = (),
+                      cooldown_sim_seconds: float = 30.0) -> str | None:
         if self.attempts_for(run_id) >= min(limit, self.max_attempts_per_run):
             return "attempt_budget_exhausted"
         if first:
-            reason = self.admit(run_id, agent_id, topic_id, sim_time, topic_ids=topic_ids)
+            reason = self.admit(run_id, agent_id, topic_id, sim_time, topic_ids=topic_ids,
+                                cooldown_sim_seconds=cooldown_sim_seconds)
             if reason:
                 return reason
             self._last[run_id, agent_id] = sim_time

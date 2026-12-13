@@ -51,7 +51,9 @@ class LLMFacade:
 
     async def decide(self, run_id: str, request_id: str, agent_id: str, sim_time: float,
                      topic_id: str, candidates, fallback, required: dict | None = None,
-                     dedup_topics: tuple[str, ...] = ()) -> DecisionResult:
+                     dedup_topics: tuple[str, ...] = (), system_text: str | None = None,
+                     prompt_version: str | None = None,
+                     cooldown_sim_seconds: float = 30.0) -> DecisionResult:
         started = time.monotonic()
         for value in (run_id, request_id, agent_id, topic_id, *dedup_topics):
             if type(value) is not str or not value.strip():
@@ -85,7 +87,8 @@ class LLMFacade:
         try:
             prompt = build_prompt(run_id=run_id, request_id=request_id, agent_id=agent_id,
                                   topic_id=topic_id, candidates=choices, required=required,
-                                  max_characters=self.profile.max_input_characters)
+                                  max_characters=self.profile.max_input_characters,
+                                  system_text=system_text)
         except InputTooLarge:
             return failed("mandatory_input_too_large")
         # 1.5 seconds below the Bridge ceiling, including slot queue and retry backoff.
@@ -100,7 +103,8 @@ class LLMFacade:
                         reason = self.budget.start_attempt(run_id, agent_id, topic_id, float(sim_time),
                                                            first=attempt == 1,
                                                            limit=self.profile.max_requests_per_run,
-                                                           topic_ids=dedup_topics)
+                                                           topic_ids=dedup_topics,
+                                                           cooldown_sim_seconds=cooldown_sim_seconds)
                         if reason:
                             return failed(reason)
                         submitted = time.time()
@@ -152,7 +156,8 @@ class LLMFacade:
                                 submitted_at_sim_time=float(sim_time), accepted_at_sim_time=None,
                                 submitted_at_wall_time=submitted, received_at_wall_time=received,
                                 attempt=attempt, input_tokens=input_tokens, output_tokens=output_tokens,
-                                error_code=error, fallback_reason=fallback_reason, prompt_version=PROMPT_VERSION))
+                                error_code=error, fallback_reason=fallback_reason,
+                                prompt_version=prompt_version or PROMPT_VERSION))
                         if error is None:
                             return DecisionResult(payload, "llm", (), tuple(records))
                         if error == "invalid_output":

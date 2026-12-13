@@ -12,7 +12,7 @@ from collections import OrderedDict, deque
 from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Annotated, Any, TYPE_CHECKING
+from typing import Annotated, Any, Literal, TYPE_CHECKING
 from collections.abc import Mapping
 
 if TYPE_CHECKING:
@@ -27,6 +27,7 @@ from ..contracts.mock import MockStep
 from ..policies.mock import MockPolicy
 from .engine import EngineAdapter
 from ..contracts.model_runtime import ModelStepRequest
+from ..contracts.automatic import AutomaticModelConfig
 from .model_runtime import ModelRuntime
 
 
@@ -37,6 +38,16 @@ class StepRequest(BaseModel):
     request_id: Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")]
     payload: GovernancePayload
     ttl_ticks: Annotated[int, Field(strict=True, ge=1, le=1200)] = 200
+
+
+class ModelSettingsBody(BaseModel):
+    """Local-only settings; the api_key value is write-only and never echoed."""
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    driver: Literal["openai", "anthropic", "google-genai"] | None = None
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
 
 
 def _error(code: str, message: str, status: int = 409) -> HTTPException:
@@ -234,19 +245,28 @@ class ManualRuntime:
             await asyncio.gather(*tuple(self._collectors), return_exceptions=True)
 
 
-def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facade_factory=None) -> None:
+def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facade_factory=None,
+            automatic: AutomaticModelConfig | None = None, config_path: str | None = None) -> None:
     """Synchronously install once; enter AFTER the original lifespan's startup.
 
     Composition errors intentionally propagate. Shutdown only cancels/collects
     our work, then the original context closes its own bridge and worker.
     """
-    if profiles is not None or facade_factory is not None:
+    if profiles is not None or facade_factory is not None or automatic is not None:
         if getattr(app.state, "agent_model_runtime", None) is not None:
             raise RuntimeError("model configuration must be assembled before startup")
+        selected = automatic or getattr(app.state, "agent_model_automatic", AutomaticModelConfig())
+        available = dict(profiles) if profiles is not None else getattr(app.state, "agent_model_profiles", {})
+        if selected.enabled and (selected.profile not in available or not getattr(available[selected.profile], "enabled", False)):
+            raise ValueError("automatic_model_requires_enabled_profile")
         if profiles is not None:
             app.state.agent_model_profiles = dict(profiles)
+        if automatic is not None:
+            app.state.agent_model_automatic = automatic
         if facade_factory is not None:
             app.state.agent_model_facade_factory = facade_factory
+    if config_path is not None:
+        app.state.agent_model_config_path = config_path
     if getattr(app.state, "agent_integration_installed", False):
         return
     original = app.router.lifespan_context
@@ -272,6 +292,16 @@ def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facad
     async def model_records(request: Request, run_id: str | None = None, request_id: str | None = None):
         return request.app.state.agent_model_runtime.export(run_id, request_id)
 
+    @router.get("/model-settings")
+    async def model_settings(request: Request):
+        return request.app.state.agent_model_runtime.settings_status()
+
+    @router.post("/model-settings")
+    async def update_model_settings(body: ModelSettingsBody, request: Request):
+        return request.app.state.agent_model_runtime.apply_settings(
+            body.model_dump(exclude_none=True),
+            config_path=getattr(request.app.state, "agent_model_config_path", None))
+
     @asynccontextmanager
     async def lifespan(application):
         async with original(application) as state:
@@ -280,7 +310,8 @@ def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facad
             trusted_profiles = getattr(application.state, "agent_model_profiles", None)
             trusted_factory = getattr(application.state, "agent_model_facade_factory", None)
             model_runtime = ModelRuntime(application.state.service, application.state.policy_bridge,
-                                         profiles=trusted_profiles, facade_factory=trusted_factory)
+                                         profiles=trusted_profiles, facade_factory=trusted_factory,
+                                         automatic=getattr(application.state, "agent_model_automatic", None))
             application.state.agent_model_runtime = model_runtime
             runtime.start()
             model_runtime.start()

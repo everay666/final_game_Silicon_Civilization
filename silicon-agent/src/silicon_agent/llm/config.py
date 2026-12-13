@@ -38,7 +38,7 @@ def profile_status(profile: LLMProfile, environ: Mapping[str, str] | None = None
         reasons.append("missing_model")
     if not profile.env_key:
         reasons.append("missing_env_key")
-    elif not env.get(profile.env_key):
+    elif not profile.api_key and not env.get(profile.env_key):
         reasons.append("missing_credentials")
     try:
         available = importlib.util.find_spec(_MODULES[profile.driver]) is not None

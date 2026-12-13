@@ -219,8 +219,8 @@ def create_app(now_ns=monotonic_ns, starting_config=None) -> FastAPI:
     # Optional teammate integration: preserve this service and its original entrypoint.
     # Only an absent package is skipped; broken installed integrations must fail visibly.
     if find_spec("silicon_agent") is not None:
-        from silicon_agent.integration.backend_runtime import install
-        install(app)
+        from silicon_agent.integration.startup import configure_from_environment
+        configure_from_environment(app)
 
     return app
 

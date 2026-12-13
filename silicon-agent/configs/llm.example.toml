@@ -1,5 +1,6 @@
 # Default OFF. Copy locally, select ONE driver/provider/model per profile.
-# env_key (alias: envKey) names an environment variable, NEVER a key value.
+# env_key (alias: envKey) names an environment variable. api_key is an optional
+# explicit value that only the local settings page should write.
 # Preview/status does not construct an SDK or make a network request.
 # No Azure/Bedrock/Vertex auth, driver fallback, dynamic installation or pricing claims.
 # All runtime profiles MUST share one in-memory SharedBudget, across all three drivers.
@@ -8,7 +9,8 @@ enabled = false
 driver = "openai" # openai | anthropic | google-genai
 provider = "" # human provider label, not an SDK package name
 model = ""
-env_key = "SILICON_LLM_API_KEY"
+env_key = "SILICON_LLM_API_KEY" # names an environment variable; the value comes from the environment
+# api_key = "" # optional explicit value; the local settings page may write it here. Never commit this file.
 # base_url = "https://your-compatible-endpoint.example/v1"
 max_concurrency = 2
 max_requests_per_run = 100 # ACTUAL attempts, including retry/failure/cancellation
