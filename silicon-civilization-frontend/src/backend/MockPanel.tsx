@@ -25,7 +25,7 @@ export function MockPanel({ snapshot, selected, onSnapshot }: { snapshot: Backen
       try { const next = await integrationStatus(controller.signal); if (!stopped) { setStatus(next); setStatusError(''); } }
       catch (cause) {
         if (stopped) return;
-        setStatus(null); setStatusError(cause instanceof ApiError && cause.status === 404 ? 'Agent 集成路由未安装（HTTP 404）：真实后端观察仍可用，手动 Mock 不可执行。' : `Agent 状态不可用：${String(cause)}`);
+        setStatus(null); setStatusError(cause instanceof ApiError && cause.status === 404 ? 'Agent 集成路由未安装（HTTP 404）：真实后端观察仍可用，手动决策不可执行。' : `Agent 状态不可用：${String(cause)}`);
       }
       if (!stopped) timer = window.setTimeout(() => { void poll(); }, 2000);
     }
@@ -72,7 +72,7 @@ export function MockPanel({ snapshot, selected, onSnapshot }: { snapshot: Backen
     } finally { pendingRef.current = false; if (mounted.current) setPending(false); }
   }
   return <section className="backend-mock">
-    <h3>手动 Mock 验收 <small>非 LLM / 非正式实验</small></h3>
+    <h3>手动决策 <small>结构化议事动作</small></h3>
     <p>仅显式点击执行一个 apply / accept / join / vote。不会创建提案、自动选择目标或推进联盟。</p>
     <div className="backend-status" role="status">{reason ?? '门控允许；仍由桥与后端核验动作合法性'}{statusError && statusError !== reason && <p>{statusError}</p>}</div>
     <button disabled={pending} onClick={() => setRefresh(n => n + 1)}>刷新所选居民局部观察与集成状态</button>

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { AgentDecisionDetail, ModelRecordsExport, ModelStageRecord, ModelStatus } from './client';
 import type { BackendSnapshot } from './dto';
 import { number, roleLabels } from './dto';
-import { roleColors } from './WorldView';
+import { roleColors, displayName } from './WorldView';
 
 /**
  * Read-only observability over /api/agent-integration: per-resident dispatches,
@@ -41,7 +41,7 @@ function TimelineRow({ requestId, agentId, stages, first, last, detail, thinking
   return <div className={`timeline-row${thinking ? ' thinking' : ''}`} onClick={() => setOpen(value => !value)}>
     <div className="timeline-meta">
       <span className="timeline-time">{fmtClock(planned?.sim_time)}</span>
-      <span className="timeline-agent" style={{ color: 'inherit' }}>{agentId}</span>
+      <span className="timeline-agent" style={{ color: 'inherit' }}>{displayName(agentId)}</span>
       {thinking && <span className="thinking-label">思考中…</span>}
       {channel && <span className="channel-tag" title={`通道：${channelLabels[channel] ?? channel}`}>{channelIcons[channel] ?? '◈'} {channelLabels[channel] ?? channel}</span>}
       {action && <span className="action-tag">{action}</span>}
@@ -100,8 +100,8 @@ export function ModelDecisionPanel({ status, records, snapshot, selected, onSele
         const cooldown = lastSim === null ? null : Math.max(0, 5 - (simNow - lastSim));
         const channel = d?.last_channel;
         return <button key={agent.id} className={`agent-decision-row${selected === agent.id ? ' selected' : ''}`} onClick={() => onSelect(agent.id)}>
-          <span className="agent-dot" style={{ background: roleColors[agent.personality ?? ''] ?? '#677887' }}>{agent.id.slice(0, 1)}</span>
-          <span className="agent-name">{agent.id}<i>{roleLabels[agent.personality as keyof typeof roleLabels] ?? agent.personality ?? '性格未提供'}{agent.alive === false ? ' · 已死亡' : ''}</i></span>
+          <span className="agent-dot" style={{ background: roleColors[agent.personality ?? ''] ?? '#677887' }}>{displayName(agent.id).slice(0, 1)}</span>
+          <span className="agent-name">{displayName(agent.id)}<i>{roleLabels[agent.personality as keyof typeof roleLabels] ?? agent.personality ?? '性格未提供'}{agent.alive === false ? ' · 已死亡' : ''}</i></span>
           <span className="agent-stat">派发 {d?.dispatches ?? 0}/20</span>
           <span className="agent-stat">{d?.thinking ? <span className="thinking-label">思考中…</span> : lastSim === null ? '未派发' : cooldown! > 0 ? `冷却中 ${cooldown!.toFixed(1)}s` : '可思考'}</span>
           <span className="agent-stat">{channel ? <span className="channel-tag">{channelIcons[channel] ?? '◈'} {channelLabels[channel] ?? channel}</span> : '—'}</span>

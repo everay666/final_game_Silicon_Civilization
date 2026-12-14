@@ -30,8 +30,8 @@ class RunConfig:
             raise ValueError("configuration flags must be booleans")
         if self.personalities is not None:
             roles = ("selfish", "generous", "fair", "punisher")
-            if len(self.personalities) != 12 or any(role not in roles for role in self.personalities):
-                raise ValueError("personalities requires exactly 12 valid roles")
+            if not 2 <= len(self.personalities) <= 36 or any(role not in roles for role in self.personalities):
+                raise ValueError("personalities requires 2-36 valid roles")
             object.__setattr__(self, "personalities", tuple(self.personalities))
 
     def create_world(self, run_id, *, end_tick=12000):

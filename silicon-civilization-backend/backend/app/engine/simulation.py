@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
-from math import hypot, isfinite
+from math import cos, hypot, isfinite, sin
 from random import Random
 
 from .clock import DT
@@ -187,23 +187,29 @@ def create_world(run_id, seed=0, quota_mode='fixed', drought=True, *, end_tick=1
     roles = ('selfish', 'generous', 'fair', 'punisher')
     if personalities is None:
         personalities = roles * 3
-    elif (not isinstance(personalities, (tuple, list)) or len(personalities) != 12 or
+    elif (not isinstance(personalities, (tuple, list)) or not 2 <= len(personalities) <= 36 or
           any(role not in roles for role in personalities)):
-        raise ValueError('personalities must contain 12 recognized roles')
-    agents = {}
-    for i, (x, y) in enumerate(p for p in origins for _ in range(3)):
-        aid = f'a{i+1:02d}'
-        agents[aid] = Agent(aid, (x + rng.uniform(-.8, .8), y + rng.uniform(-.8, .8)), personalities[i])
+        raise ValueError('personalities must contain 2-36 recognized roles')
     plants = {f'p{i}': Node(f'p{i}', 'plant', pos, 20., 30., .3)
               for i, pos in enumerate(((4., 4.), (20., 4.), (4., 20.), (20., 20.)), 1)}
     waters = {f'w{i}': Node(f'w{i}', 'water', pos, 30., 40., .6)
               for i, pos in enumerate(((5., 12.), (19., 12.)), 1)}
+    # 居民均匀分布在资源点周围（与本地演示一致）
+    agents = {}
+    resource_positions = [node.position for node in (*plants.values(), *waters.values())]
+    for i, personality in enumerate(personalities):
+        aid = f'a{i+1:02d}'
+        rx, ry = resource_positions[i % len(resource_positions)]
+        angle = i * 2.399963229728653
+        radius = 1.6 + (i % 2) * 0.6
+        x = max(.6, min(23.4, rx + cos(angle) * radius + rng.uniform(-.4, .4)))
+        y = max(.6, min(23.4, ry + sin(angle) * radius + rng.uniform(-.4, .4)))
+        agents[aid] = Agent(aid, (x, y), personality)
     animals = {f'h{i}': Animal(f'h{i}', 'herbivore', (x + 2, y + 1), 30.)
                for i, (x, y) in enumerate(origins, 1)}
     if predator:
         animals['c1'] = Animal('c1', 'predator', (12., 20.), 50.)
-    world = World(run_id, seed, Governance(quota_mode), plants, waters, agents, animals,
-                  (Obstacle(10., 8., 4., 2.), Obstacle(10., 14., 4., 2.)), end_tick)
+    world = World(run_id, seed, Governance(quota_mode), plants, waters, agents, animals, (), end_tick)
     if drought:
         world.drought_windows.append((3600, 6000, 'scheduled'))
     return world
@@ -892,7 +898,7 @@ def snapshot(world) -> dict:
                 width=SIZE, height=SIZE, drought=world.drought,
                 agents=[_agent_view(world, a) for a in world.agents.values()],
                 resources=[_node_view(world, n) for n in (*world.plants.values(), *world.waters.values())],
-                animals=[_animal_view(a) for a in world.animals.values()],
+                animals=[_animal_view(a) for a in world.animals.values() if a.alive],
                 loot=[_loot_view(item) for item in world.loot.values()],
                 obstacles=[dict(x=o.x, y=o.y, width=o.width, height=o.height) for o in world.obstacles],
                 ledger=ledger, governance=dict(mode=world.governance.mode, alliances=gov), alliances=gov)

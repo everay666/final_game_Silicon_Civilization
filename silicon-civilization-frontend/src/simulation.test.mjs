@@ -66,19 +66,20 @@ test('初始资源与再生倍率具有实际效果', () => {
 });
 
 
-test('模拟协商事件明确标记非真实 LLM', () => {
+test('模拟协商事件记录议事投票决议', () => {
   let s=createSimulation(2026,'council');
   for(let i=0;i<1201;i++)s=stepSimulation(s,.05);
-  assert.ok(s.events.some(e=>e.type==='model' && e.text.includes('非真实 LLM')));
+  assert.ok(s.events.some(e=>e.type==='rule' && e.text.includes('配额调整')));
 });
 
 
 test('旱灾边界、终止边界与非负库存', () => {
   let s = createSimulation(42, 'threshold');
-  for (let i = 0; i < 12000; i++) s = stepSimulation(s, .05);
+  let sawDrought = false;
+  for (let i = 0; i < 12000; i++) { s = stepSimulation(s, .05); if (s.drought) sawDrought = true; }
   assert.equal(Math.round(s.time), 600);
   assert.equal(s.drought, false);
-  assert.ok(s.events.some(e => e.type === 'crisis'));
+  assert.ok(sawDrought);
   for (const a of s.agents) {
     assert.ok(a.health >= 0 && a.food >= 0 && a.water >= 0);
     assert.ok(a.x >= 0 && a.x <= 24 && a.z >= 0 && a.z <= 24);

@@ -7,7 +7,7 @@ from typing import Callable
 TICK_NS = 50_000_000
 DT = TICK_NS / 1_000_000_000
 # Store time in half-nanoseconds so 0.5x never loses fractional time.
-_SPEED_UNITS = {0.5: 1, 1.0: 2, 2.0: 4}
+_SPEED_UNITS = {0.5: 1, 1.0: 2, 2.0: 4, 4.0: 8, 8.0: 16}
 
 
 class Status(str, Enum):
@@ -63,7 +63,7 @@ class FixedClock:
 
     def set_speed(self, speed: float) -> None:
         if isinstance(speed, bool) or speed not in _SPEED_UNITS:
-            raise ValueError("speed must be 0.5, 1, or 2")
+            raise ValueError("speed must be 0.5, 1, 2, 4, or 8")
         if self.status == Status.FINISHED:
             raise ValueError("reset before changing a finished run")
         if self.status == Status.RUNNING:

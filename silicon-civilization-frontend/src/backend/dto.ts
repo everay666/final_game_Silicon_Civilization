@@ -38,7 +38,8 @@ export const defaultRunSettings: RunSettings = { seed: 2026, mode: 'negotiated',
 export function creationPayload(settings: RunSettings) {
   if (!Number.isInteger(settings.seed) || settings.seed < 0 || settings.seed > 4294967295) throw new Error('种子必须为 0～4294967295 的整数');
   if (!['none', 'fixed', 'threshold', 'negotiated'].includes(settings.mode)) throw new Error('治理模式无效');
-  if (roleKeys.some(role => !Number.isInteger(settings.roles[role]) || settings.roles[role] < 0 || settings.roles[role] > 12) || roleKeys.reduce((n, role) => n + settings.roles[role], 0) !== 12) throw new Error('四类性格人数必须为非负整数且合计 12 人');
+  const total = roleKeys.reduce((n, role) => n + settings.roles[role], 0);
+  if (roleKeys.some(role => !Number.isInteger(settings.roles[role]) || settings.roles[role] < 0 || settings.roles[role] > 36) || total < 2 || total > 36) throw new Error('四类性格人数必须为非负整数且合计 2~36 人');
   return { scenario: 'full' as const, seed: settings.seed, quota_mode: settings.mode, drought: settings.drought, predator: false, personalities: roleKeys.flatMap(role => Array<Personality>(settings.roles[role]).fill(role)), reference_groups: false };
 }
 export function record(value: unknown): value is JsonRecord { return typeof value === 'object' && value !== null && !Array.isArray(value); }
@@ -79,7 +80,7 @@ export function mockPayload(action: string, target: string, application: string,
 export function eligibleReason(snapshot: BackendSnapshot): string | null {
   if (snapshot.scenario !== 'full') return '仅完整 full 场景可手动验收';
   if (snapshot.status !== 'RUNNING') return '仅 RUNNING 状态可执行（请先开始 / 继续）';
-  if (snapshot.quota_mode !== 'negotiated') return '当前模式仅可观察；手动 Mock 要求 negotiated（协商）';
-  if (snapshot.reference_groups !== false) return '手动 Mock 要求 reference_groups=false；请创建联机新局';
+  if (snapshot.quota_mode !== 'negotiated') return '当前模式仅可观察；手动决策要求 negotiated（协商）';
+  if (snapshot.reference_groups !== false) return '手动决策要求 reference_groups=false；请创建联机新局';
   return null;
 }

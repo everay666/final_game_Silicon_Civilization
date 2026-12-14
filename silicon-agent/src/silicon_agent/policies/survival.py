@@ -219,6 +219,11 @@ class SurvivalPolicy:
             waypoint = self.targets.explore(obs, state.visited, frozenset(state.avoided_points))
             if waypoint is not None:
                 return emit(MovePayload(target=waypoint), 'explore_no_visible_target')
+        # 资源充足（无未满足需求）：四处游荡探索，与本地演示一致，避免原地呆着不动
+        if not unmet:
+            waypoint = self.targets.explore(obs, state.visited, frozenset(state.avoided_points))
+            if waypoint is not None:
+                return emit(MovePayload(target=waypoint), 'wander')
         # Ordinary rest is re-evaluated every call; unlike low-rest it never locks out supply.
         if own.stamina < self.config.idle_rest_until:
             return None if own.action == 'REST' else emit(RestPayload(), 'rest_without_supply_action')

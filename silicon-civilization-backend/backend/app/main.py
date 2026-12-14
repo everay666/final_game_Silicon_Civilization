@@ -32,8 +32,8 @@ class ControlFields(CommandFields):
     @model_validator(mode="after")
     def check_speed(self):
         if self.action == "set_speed":
-            if self.speed not in (0.5, 1.0, 2.0):
-                raise ValueError("set_speed requires speed 0.5, 1, or 2")
+            if self.speed not in (0.5, 1.0, 2.0, 4.0, 8.0):
+                raise ValueError("set_speed requires speed 0.5, 1, 2, 4, or 8")
         elif "speed" in self.model_fields_set:
             raise ValueError("speed is only allowed for set_speed")
         return self
@@ -46,7 +46,7 @@ class ScenarioFields(BaseModel):
     quota_mode: Literal["none", "fixed", "threshold", "negotiated"] = "fixed"
     drought: bool = True
     predator: bool = False
-    personalities: Annotated[list[Literal["selfish", "generous", "fair", "punisher"]], Field(min_length=12, max_length=12)] | None = None
+    personalities: Annotated[list[Literal["selfish", "generous", "fair", "punisher"]], Field(min_length=2, max_length=36)] | None = None
     reference_groups: bool = True
 
 

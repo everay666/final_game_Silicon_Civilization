@@ -1,0 +1,101 @@
+/* ===== 二维俯视地图（本地演示，与实时联机同一种视角） ===== */
+.demo-map{display:block;width:100%;height:100%;min-height:0;background:#101b2b}
+.demo-map g[role=button]{cursor:pointer;outline:none}
+.demo-map g[role=button]:hover circle.body{stroke:#7de4cf}
+.demo-map g[role=button]:focus-visible circle.body{stroke:#fff;stroke-width:.2}
+.backend-map g[role=button]:hover circle.body{stroke:#7de4cf}
+.backend-map g[role=button]:focus-visible circle.body{stroke:#fff;stroke-width:.2}
+.map-dot.quota{background:#5eead4;border:1px solid #eafff9;box-shadow:0 0 6px #5eead4}
+.map-dot.animal{background:#c9a06a}
+.map-dot.loot{background:#efce7d}
+.animal-halo{animation:tourPulse 1.4s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+
+/* ===== 新手教程（光圈分步讲解） ===== */
+.tour-overlay{position:fixed;inset:0;z-index:2000;pointer-events:none}
+.tour-mask{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;display:block}
+.tour-ring{position:fixed;pointer-events:none;border:2px solid #5eead4;border-radius:14px;box-shadow:0 0 0 5px rgba(94,234,212,.16),0 0 28px 7px rgba(94,234,212,.42);animation:tourPulse 1.6s ease-in-out infinite;transition:left .24s ease,top .24s ease,width .24s ease,height .24s ease}
+.tour-ring.gold{border-color:#ffd479;box-shadow:0 0 0 5px rgba(255,212,121,.16),0 0 28px 7px rgba(255,212,121,.42)}
+@keyframes tourPulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.05);opacity:.8}}
+.tour-tooltip{position:fixed;z-index:2001;pointer-events:auto;width:400px;max-width:calc(100vw - 24px);max-height:52vh;overflow:hidden;display:flex;flex-direction:column;background:#132331;border:1px solid #3a5564;border-radius:14px;padding:18px 20px;color:#d9e8ee;box-shadow:0 24px 80px #000b}
+.tour-kicker{font-size:10px;letter-spacing:.16em;color:#6bd9be;text-transform:uppercase;margin-bottom:6px;flex-shrink:0}
+.tour-tooltip h3{margin:0 0 9px;font-size:17px;color:#eef7f8;flex-shrink:0}
+.tour-body{font-size:13px;line-height:1.85;color:#b7cdd6;overflow-y:auto;flex:1;min-height:0;padding-right:4px}
+.tour-body p{margin:0 0 9px}
+.tour-body b{color:#e6f2f4;font-weight:600}
+.tour-body .trait-row{display:flex;gap:10px;align-items:flex-start;padding:7px 10px;border-radius:8px;background:#1c3340;margin-bottom:6px}
+.tour-body .trait-row .dot{width:11px;height:11px;border-radius:50%;flex:none;margin-top:5px}
+.tour-body .trait-row b{font-size:13px}
+.tour-body .trait-row p{margin:2px 0 0;font-size:11.5px;color:#9db6c0}
+.tour-nav{display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:10px;flex-shrink:0}
+.tour-nav button{border:1px solid #3a5564;background:#1a2c3a;color:#cfe0e7;border-radius:8px;padding:8px 13px;font-size:12px}
+.tour-nav button:hover:not(:disabled){border-color:#5eead4;color:#7de4cf}
+.tour-nav button:disabled{opacity:.4;cursor:not-allowed}
+.tour-nav .tour-next{background:#1c4a42;border-color:#4bc7ad;color:#b8f2e3;font-weight:600}
+.tour-nav .tour-skip{background:transparent;border-color:transparent;color:#7d9aa6;padding:8px 6px}
+.tour-nav .tour-nav-group{display:flex;gap:8px}
+.tour-progress{display:flex;gap:5px;margin-top:12px;flex-wrap:wrap;flex-shrink:0}
+.tour-progress i{width:7px;height:7px;border-radius:50%;background:#35505e;transition:all .2s ease}
+.tour-progress i.on{background:#5eead4;transform:scale(1.3)}
+
+/* 教程入口按钮更醒目 */
+.tour-entry{color:#ffd98a!important;font-weight:600}
+.tour-entry:hover{color:#ffe3ad!important}
+
+/* 实验指标条（存活人秒 / 基尼系数 / 违规与冲突） */
+.metrics-bar{display:flex;flex-wrap:wrap;gap:6px 18px;margin:2px 0 10px;padding:8px 14px;border:1px solid #2c4051;border-radius:8px;background:#152534;font-size:11px;color:#9fb8c2}
+.metrics-bar span{display:flex;align-items:center;gap:5px;white-space:nowrap}
+.metrics-bar b{color:#7de4cf;font-variant-numeric:tabular-nums;font-weight:600}
+
+/* 参数调试面板 */
+.params-panel{margin-top:12px;border-top:1px solid #2b3c4b;padding-top:8px}
+.params-panel summary{cursor:pointer;font-size:12px;color:#b4ccd3;display:flex;align-items:center;justify-content:space-between;list-style:none}
+.params-panel summary::-webkit-details-marker{display:none}
+.params-panel summary small{font-size:9px;color:#668192;letter-spacing:.1em}
+.params-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}
+.params-grid label{display:flex;flex-direction:column;gap:3px;font-size:10px;color:#8fa8b4}
+.params-grid input{width:100%;height:28px;background:#162334;border:1px solid #304254;border-radius:5px;color:#e6f2f2;padding:0 8px;font-size:11px;outline:none}
+.params-grid input:focus{border-color:#59cfbe}
+.params-panel .primary{width:100%;margin-top:4px}
+
+/* 旱灾更醒目 */
+.drought{background:#7a3a1a!important;color:#ffd9a0!important;padding:9px 16px!important;font-size:12px!important;font-weight:600;animation:droughtPulse 1.3s ease-in-out infinite;border-bottom:1px solid #e07a28}
+@keyframes droughtPulse{0%,100%{background:#7a3a1a}50%{background:#9a4a22}}
+
+/* 研究背景说明 */
+.entry-help h3{font-size:14px;color:#7cddc9;margin:16px 0 4px}
+.entry-help h3:first-child{margin-top:0}
+.entry-help p{margin:4px 0 12px}
+
+/* 欢迎/教程选择界面 */
+.welcome-text{font-size:14px;line-height:1.8;color:#b7cdd6;margin:6px 0 20px}
+.welcome-actions{display:flex;gap:10px}
+.welcome-actions .entry-primary{flex:1;border:0;background:#70dec4;color:#0d302d;font-weight:700;border-radius:8px;padding:12px}
+.welcome-actions button:not(.entry-primary){flex:1;border:1px solid #537a7b;background:#18343c;color:#d6eee8;border-radius:8px;padding:12px}
+
+/* 按钮美化：倍速、模式选择更精致 */
+.speed button{min-width:34px;border-radius:7px;transition:all .15s ease;border:1px solid #2c3d4f;background:#142031;color:#d4e0e7;padding:6px 0}
+.speed button:hover:not(.selected){border-color:#59cfbe;color:#7de4cf}
+.speed button.selected{background:#18363d;border-color:#4bc7ad;color:#7de4cf;font-weight:700}
+.mode{transition:all .15s ease}
+.params-panel .primary{background:#1c4a42;border:1px solid #4bc7ad;color:#b8f2e3;border-radius:7px;padding:9px;font-weight:600}
+
+/* 实时配置按钮 */
+.backend-config-btn{width:100%;margin:10px 0 6px;padding:9px;background:#1c4a42;border:1px solid #4bc7ad;color:#b8f2e3;border-radius:7px;font-weight:600;font-size:12px}
+.backend-config-btn:hover{background:#285a4e}
+.backend-app .sidebar-links button{padding:7px 2px;font-size:11px}
+
+/* 议事投票弹窗 */
+.council-float{position:fixed;right:18px;bottom:18px;z-index:1500}
+.council-float-btn{display:flex;align-items:center;gap:8px;background:#3a3320;border:1px solid #8a7842;color:#ffe6a8;border-radius:22px;padding:10px 16px;font-weight:600;font-size:13px;box-shadow:0 8px 24px #000a;animation:councilGlow 1.4s ease-in-out infinite;cursor:pointer}
+.council-float-btn:hover{background:#4a4228}
+.council-float-btn .green-dot{background:#7de4cf;box-shadow:0 0 8px #7de4cf}
+@keyframes councilGlow{0%,100%{box-shadow:0 8px 24px #000a}50%{box-shadow:0 8px 30px #8a784255}}
+.council-modal{position:fixed;right:18px;bottom:76px;width:min(440px,94vw);max-height:72vh;background:#132331;border:1px solid #8a7842;border-radius:14px;box-shadow:0 24px 80px #000d;z-index:1501;display:flex;flex-direction:column;overflow:hidden}
+.council-modal-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #3a5564;color:#ffe6a8;font-size:13px;flex-shrink:0}
+.council-modal-head button{border:0;background:transparent;color:#c0d4da;font-size:20px;cursor:pointer}
+.council-modal-body{overflow:auto;padding:10px 12px}
+.dialogue-view{font-size:12px;line-height:1.7}
+.dialogue-note{color:#8fb0bd;margin:6px 0 10px}
+.dialogue-bubble{background:#1c3340;border-radius:8px;padding:7px 10px;margin-bottom:6px;color:#d9e8ee}
+.dialogue-name{font-weight:600}
+.dialogue-thinking{background:#3a3320;border:1px solid #8a7842;border-radius:8px;padding:7px 10px;color:#ffe6a8;margin:8px 0;animation:backend-think-pulse 1.2s ease-in-out infinite}
