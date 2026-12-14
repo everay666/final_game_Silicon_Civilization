@@ -223,6 +223,19 @@ function stepLoot(s: Snapshot) {
   s.loot = s.loot.filter(l => l.expiresAt > s.time && (l.food > 0 || l.water > 0));
 }
 
+function formatShareAmount(amount: number, resource: '食物' | '水'): string {
+  return amount < .05 ? `不足 0.1 单位${resource}` : `${amount.toFixed(1)} 单位${resource}`;
+}
+
+export function formatShareEvent(giver: string, personality: Personality, needy: string, food: number, water: number): string {
+  const shared = ([['食物', food], ['水', water]] as const)
+    .filter(([, amount]) => amount > 0)
+    .map(([resource, amount]) => formatShareAmount(amount, resource));
+  return shared.length
+    ? `${giver}（${personality}型）向${needy}分享了${shared.join('和')}`
+    : `${giver}（${personality}型）未向${needy}分享资源`;
+}
+
 function tryShare(s: Snapshot, step: number, giver: Agent, needy: Agent) {
   if ((giver.personality !== '慷慨' && giver.personality !== '公平') || (needy.food >= 3 && needy.water >= 3)) return;
   const giveF = needy.food < 3 ? Math.min(1.5 * step, giver.food - 3, 3 - needy.food) : 0;
@@ -231,7 +244,7 @@ function tryShare(s: Snapshot, step: number, giver: Agent, needy: Agent) {
   if (f + w <= 0) return;
   giver.food -= f; giver.water -= w; needy.food += f; needy.water += w;
   s.shares++;
-  if (random(s) < .25) log(s, 'harvest', `${giver.name}（${giver.personality}型）分享给 ${needy.name} ${f.toFixed(1)} 食物 / ${w.toFixed(1)} 水`);
+  if (random(s) < .25) log(s, 'harvest', formatShareEvent(giver.name, giver.personality, needy.name, f, w));
   giver.action = '分享资源';
 }
 function tryRob(s: Snapshot, robber: Agent, victim: Agent) {

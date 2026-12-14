@@ -5,13 +5,14 @@ import { ApiError, TransportError, controlRun, createRun, mockStep, observation,
 
 const snapshot = (overrides = {}) => ({ schema_version: '0.2', run_id: 'run_alpha', seq: 20, control_version: 3, scenario: 'full', status: 'RUNNING', quota_mode: 'negotiated', reference_groups: false, agents: [{ id: 'resident_string', position: [2, 4], hp: 100, stamina: 100, alive: true }], ...overrides });
 
-test('creation sends exactly supported full scenario fields and 12 English personalities', () => {
+test('creation sends exactly supported full scenario fields and 2-36 English personalities', () => {
   const body = creationPayload(defaultRunSettings);
   assert.deepEqual(Object.keys(body).sort(), ['scenario', 'seed', 'quota_mode', 'drought', 'predator', 'personalities', 'reference_groups'].sort());
   assert.equal(body.scenario, 'full'); assert.equal(body.quota_mode, 'negotiated'); assert.equal(body.personalities.length, 12);
   assert.deepEqual(body.personalities, ['selfish', 'selfish', 'selfish', 'generous', 'generous', 'generous', 'fair', 'fair', 'fair', 'punisher', 'punisher', 'punisher']);
   assert.equal(body.reference_groups, false); assert.equal(body.predator, false);
-  assert.throws(() => creationPayload({ ...defaultRunSettings, roles: { ...defaultRunSettings.roles, fair: 4 } }), /12/);
+  assert.equal(creationPayload({ ...defaultRunSettings, roles: { ...defaultRunSettings.roles, fair: 4 } }).personalities.length, 13);
+  assert.throws(() => creationPayload({ ...defaultRunSettings, roles: { ...defaultRunSettings.roles, fair: 28 } }), /2~36/);
   assert.throws(() => creationPayload({ ...defaultRunSettings, seed: -1 }));
 });
 test('wire IDs and positions are not converted to the standalone simulation contract', () => {

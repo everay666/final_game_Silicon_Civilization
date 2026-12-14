@@ -1,12 +1,15 @@
-﻿# 硅基文明 —— 一键打开
+# 硅基文明 —— 一键打开
 # 双击同目录下的「打开游戏.cmd」即可；已运行则直接开浏览器，缺哪个补哪个。
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $url = 'http://127.0.0.1:5173/'
+$frontendPort = 5173
 
-function Test-Url([string]$u) {
-  try { $null = Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 3; return $true }
-  catch { return $false }
+function Test-GameUrl([string]$u) {
+  try {
+    $response = Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 3
+    return ($response.Content -match '/src/main\.tsx')
+  } catch { return $false }
 }
 function Test-Port([int]$port) {
   $c = New-Object System.Net.Sockets.TcpClient
@@ -27,8 +30,15 @@ Write-Host '  硅基文明 Silicon Civilization · 一键打开' -ForegroundColo
 Write-Host '==================================================' -ForegroundColor Cyan
 Write-Host ''
 
-$frontendUp = Test-Url $url
+$frontendUp = Test-GameUrl $url
 $backendUp = Test-Port 8765
+
+if (-not $frontendUp -and (Test-Port 5173)) {
+  $frontendPort = 5174
+  $url = 'http://127.0.0.1:5174/'
+  $frontendUp = Test-GameUrl $url
+  Write-Host '[提示] 5173 被其他程序占用，将使用 5174 打开游戏。' -ForegroundColor Yellow
+}
 
 if ($frontendUp -and $backendUp) {
   Write-Host '[OK] 前端与后端都已在运行。' -ForegroundColor Green
@@ -36,14 +46,25 @@ if ($frontendUp -and $backendUp) {
   if (-not $backendUp) {
     Write-Host '[启动] 后端未运行，启动后端（前端已在运行则自动跳过）...' -ForegroundColor Yellow
     & "$root\start-all.ps1"
+    $frontendUp = Test-GameUrl $url
+    if (-not $frontendUp -and (Test-GameUrl 'http://127.0.0.1:5173/')) {
+      $frontendPort = 5173; $url = 'http://127.0.0.1:5173/'; $frontendUp = $true
+    }
   }
   if (-not $frontendUp) {
-    Write-Host '[启动] 仅启动前端 ...' -ForegroundColor Yellow
-    Start-Process cmd.exe -ArgumentList '/c', 'npm.cmd run dev' -WorkingDirectory (Join-Path $root 'silicon-civilization-frontend')
+    Write-Host "[启动] 启动前端（端口 $frontendPort）..." -ForegroundColor Yellow
+    if (Test-Port $frontendPort) {
+      Write-Host "[错误] $frontendPort 端口也被其他程序占用，请先关闭占用程序。" -ForegroundColor Red
+      Read-Host '按回车键关闭本窗口'; exit 1
+    }
+    Start-Process cmd.exe -ArgumentList '/c', "npm.cmd run dev -- --port $frontendPort" -WorkingDirectory (Join-Path $root 'silicon-civilization-frontend')
   }
   Write-Host '[等待] 等待前端就绪 ...' -ForegroundColor Yellow
-  if (-not (Wait-Url $url 40)) {
-    Write-Host '[提示] 40 秒内未就绪，可能仍在安装依赖；稍后刷新浏览器即可。' -ForegroundColor Yellow
+  $end = (Get-Date).AddSeconds(40)
+  while ((Get-Date) -lt $end -and -not (Test-GameUrl $url)) { Start-Sleep -Milliseconds 500 }
+  if (-not (Test-GameUrl $url)) {
+    Write-Host "[错误] 游戏前端 40 秒内未就绪：$url。请查看前端窗口中的报错。" -ForegroundColor Red
+    Read-Host '按回车键关闭本窗口'; exit 1
   }
 }
 

@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   一键启动：检查环境 -> 准备模型配置 -> 启动后端(8765) -> 启动前端(5173)
   不再交互询问 Key；API Key / driver / model / base_url 请在网页「模型设置」里填写。
@@ -34,24 +34,40 @@ foreach ($name in "SILICON_LLM_CONFIG","SILICON_LLM_AUTO_SUBMIT","SILICON_LLM_AU
     Remove-Item "Env:$name" -ErrorAction SilentlyContinue
 }
 
-# 1) 后端虚拟环境：没有就自动创建并装依赖
+# 1) 后端虚拟环境：项目依赖目前支持 Python 3.11–3.13（Python 3.14 会触发 pydantic-core 源码编译失败）
 $python = Join-Path $backend ".venv\Scripts\python.exe"
-if (-not (Test-Path -LiteralPath $python)) {
-    Write-Host "未找到后端虚拟环境，正在创建并安装依赖（首次需要几分钟）..."
+$pythonOk = $false
+if (Test-Path -LiteralPath $python) {
+    $verText = & $python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+    if ($verText -match '^3\.(11|12|13)$') { $pythonOk = $true }
+    else { Write-Host "现有虚拟环境使用 Python $verText，不兼容，正在重建..."; Remove-Item -Recurse -Force (Join-Path $backend '.venv') }
+}
+if (-not $pythonOk) {
     $venvDir = Join-Path $backend ".venv"
+    $launcher = Get-Command py -ErrorAction SilentlyContinue
     $created = $false
-    foreach ($pyVer in @("-3.13","-3.12","-3.11","-3")) {
-        cmd /c "py $pyVer -m venv `"$venvDir`" 2>nul"
-        if (Test-Path -LiteralPath $python) { $created = $true; break }
+    if ($launcher) {
+        foreach ($pyVer in @('-3.13','-3.12','-3.11')) {
+            & $launcher.Source $pyVer -m venv $venvDir 2>$null
+            if (Test-Path -LiteralPath $python) {
+                $check = & $python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+                if ($check -match '^3\.(11|12|13)$') { $created = $true; break }
+                Remove-Item -Recurse -Force $venvDir
+            }
+        }
     }
-    if (-not $created) { Fail "没有找到可用的 Python（需要 3.11 及以上），请先安装 Python" }
+    if (-not $created) { Fail "没有找到可用的 Python 3.11–3.13。请安装 Python 3.13（勾选 Python Launcher）后重试" }
+}
+& $python -B -c "import importlib.util, sys; sys.exit(0 if all(importlib.util.find_spec(m) for m in ('uvicorn', 'fastapi', 'websockets', 'httpx', 'pydantic')) else 1)"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "正在安装/补全后端依赖（首次需要几分钟）..."
     & $python -m pip install -r (Join-Path $backend "backend\requirements.txt")
-    if ($LASTEXITCODE -ne 0) { Fail "后端依赖安装失败，请检查网络后重试" }
+    if ($LASTEXITCODE -ne 0) { Fail "后端依赖安装失败，请检查上方错误" }
 }
 Ok "后端环境就绪"
 
 # 2) 模型模块与配置：不交互。Key 一律在网页「模型设置」里填。
-& $python -B -c "import silicon_agent" 2>$null
+& $python -B -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('silicon_agent') else 1)"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "正在把模型模块装进后端环境..."
     & $python -m pip install -e "$agentDir[llm]"
@@ -143,16 +159,23 @@ try {
     Write-Host ("模型状态: installed={0} automatic={1} mode={2}" -f $status.installed, $status.automatic, $status.mode)
 } catch { Write-Host "模型状态接口不可用（模块未装配到后端）" }
 
-# 5) 启动前端
-if (Test-PortBusy 5173) {
-    Write-Host "5173 已被占用，跳过前端启动（可能已在运行）" -ForegroundColor Yellow
+# 5) 启动前端；若 5173 被其他应用占用，改用 5174，避免误打开别的项目
+$frontendPort = 5173
+if (Test-PortBusy $frontendPort) {
+    try {
+        $existing = (Invoke-WebRequest -Uri "http://127.0.0.1:$frontendPort/" -UseBasicParsing -TimeoutSec 2).Content
+        if ($existing -notmatch '硅基文明|Silicon Civilization') { $frontendPort = 5174 }
+    } catch { $frontendPort = 5174 }
+}
+if (Test-PortBusy $frontendPort) {
+    Fail "$frontendPort 端口已被占用，请关闭占用该端口的程序后重试"
 } else {
-    $frontProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c","npm.cmd run dev" -WorkingDirectory $frontend -PassThru
+    $frontProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c","npm.cmd run dev -- --port $frontendPort" -WorkingDirectory $frontend -PassThru
     Write-Host "前端已启动 (PID $($frontProc.Id))"
 }
 
 Write-Host ""
 Ok "全部启动完成"
 Write-Host "后端:  http://127.0.0.1:8765/   （新窗口运行，关闭窗口即停止）"
-Write-Host "前端:  http://127.0.0.1:5173/   （新窗口运行，关闭窗口即停止）"
+Write-Host "前端:  http://127.0.0.1:$frontendPort/   （新窗口运行，关闭窗口即停止）"
 Write-Host "模型设置: 打开前端 -> 入口 -> 真实联机 -> 侧栏「模型设置」填写 Key 等"

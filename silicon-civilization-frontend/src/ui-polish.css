@@ -1,0 +1,12 @@
+/* 2026 UI polish: keep onboarding dialogs balanced at desktop and narrow widths. */
+.entry-overlay{padding:clamp(14px,3vw,32px)}
+.entry-modal{width:min(680px,calc(100vw - 32px));max-height:min(86vh,620px);overflow:auto}
+.entry-modal.welcome-modal{width:min(560px,calc(100vw - 32px))}
+.entry-modal-head{padding:22px 28px 10px}
+.welcome-text{max-width:58ch;margin:8px 28px 22px;line-height:1.65}
+.welcome-actions{padding:0 28px 26px;gap:12px}
+.welcome-actions button{min-height:48px}
+@media (max-width:640px){.entry-modal{width:calc(100vw - 24px);max-height:88vh}.entry-modal-head{padding:18px 20px 8px}.welcome-text{margin:8px 20px 18px}.welcome-actions{padding:0 20px 20px;flex-direction:column}.welcome-actions button{width:100%}}
+.tour-tooltip{width:min(420px,calc(100vw - 28px));max-height:min(58vh,500px);padding:16px 18px}
+.tour-body{line-height:1.7}
+@media (max-width:640px){.tour-tooltip{width:calc(100vw - 20px);max-height:60vh;padding:14px 15px}.tour-nav{margin-top:12px}}

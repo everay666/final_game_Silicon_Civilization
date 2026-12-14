@@ -1,6 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSimulation, stepSimulation, defaultConfig, validateConfig } from './simulation.ts';
+import { createSimulation, stepSimulation, defaultConfig, validateConfig, formatShareEvent } from './simulation.ts';
+
+test('分享事件只陈述实际转移的资源', () => {
+  assert.equal(formatShareEvent('知夏', '慷慨', '青禾', 1.2, 0), '知夏（慷慨型）向青禾分享了1.2 单位食物');
+  assert.equal(formatShareEvent('知夏', '慷慨', '青禾', 0, 1.2), '知夏（慷慨型）向青禾分享了1.2 单位水');
+  assert.equal(formatShareEvent('知夏', '慷慨', '青禾', 0.02, 0), '知夏（慷慨型）向青禾分享了不足 0.1 单位食物');
+  assert.equal(formatShareEvent('知夏', '慷慨', '青禾', 1.2, 0.8), '知夏（慷慨型）向青禾分享了1.2 单位食物和0.8 单位水');
+  assert.equal(formatShareEvent('知夏', '慷慨', '青禾', 0, 0), '知夏（慷慨型）未向青禾分享资源');
+
+  for (const scarce of ['food', 'water']) {
+    let shareEvent;
+    for (let seed = 1; seed <= 100 && !shareEvent; seed++) {
+      const s = createSimulation(seed, 'fixed', 1, { population: 2, roles: { 自私: 0, 慷慨: 2, 公平: 0, 惩罚者: 0 } });
+      s.animals = [];
+      const [giver, needy] = s.agents;
+      giver.food = giver.water = 10;
+      needy.food = scarce === 'food' ? 2 : 4;
+      needy.water = scarce === 'water' ? 2 : 4;
+      needy.x = giver.x; needy.z = giver.z;
+      const next = stepSimulation(s, .05);
+      if (next.shares > 0) shareEvent = next.events.find(e => e.text.includes('分享了'));
+    }
+    assert.ok(shareEvent, `${scarce} 分享事件应被记录`);
+    assert.match(shareEvent.text, scarce === 'food' ? /分享了[\d.]+ 单位食物$/ : /分享了[\d.]+ 单位水$/);
+    assert.doesNotMatch(shareEvent.text, /未分享|0\.0 单位/);
+  }
+});
+
+test('没有任何资源转移时不生成分享事件', () => {
+  const s = createSimulation(7, 'fixed', 1, { population: 2, roles: { 自私: 0, 慷慨: 2, 公平: 0, 惩罚者: 0 } });
+  s.animals = [];
+  const [giver, needy] = s.agents;
+  giver.food = giver.water = 0;
+  needy.food = needy.water = 0;
+  needy.x = giver.x; needy.z = giver.z;
+  const next = stepSimulation(s, .05);
+  assert.equal(next.shares, 0);
+  assert.ok(next.events.every(e => !e.text.includes('分享了')));
+});
+
 
 test('初始地图有十二名居民和六处资源', () => {
   const s = createSimulation(2026);

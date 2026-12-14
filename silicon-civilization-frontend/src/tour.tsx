@@ -40,11 +40,10 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
     {
       id: 'goal',
       title: '这个实验台在做什么？',
-      target: '[data-tour-id="heading"]',
+      target: '[data-tour-id="heading"] > div:first-child',
       body: (
         <>
-          <p>这是一座「公共资源治理仿真沙盒」。目标只有一个：在食物和水有限、还会闹旱灾的岛上，测出<b>「规则」</b>（采集配额制度）究竟让群体<b>多活多久、分得多公平</b>。</p>
-          <p>你不是玩家，而是「上帝」——其它条件全部固定，只拉动「规则」这一个变量，看结果怎么变。</p>
+          <p>在资源有限、遭遇旱灾的岛上，只改变<b>治理规则</b>，观察居民能否活得更久、分得更公平。</p>
         </>
       ),
     },
@@ -54,8 +53,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="world-view"]',
       body: (
         <>
-          <p>中央是与实时联机演示<b>同一种二维俯视地图</b>，约 24×24 米。</p>
-          <p>绿色圆点是<b>植物（食物来源）</b>，蓝色圆点是<b>水源</b>，彩色小球是<b>居民</b>。他们会自己走动、采集、取水、休息。</p>
+          <p>绿色植物提供食物，蓝色水源提供饮水；彩色小球是会自主移动、采集与休息的居民。</p>
         </>
       ),
     },
@@ -65,8 +63,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="agent-1"]',
       body: (
         <>
-          <p>每个彩色小球就是一位居民，<b>颜色代表性格</b>：红＝自私、绿＝慷慨、蓝＝公平、紫＝惩罚者。</p>
-          <p>点击任意小球，右侧会显示它的生命、体力、库存与当前行动。</p>
+          <p>点击居民可在右侧查看生命、体力、库存与当前行动。颜色代表性格：红色自私、绿色慷慨、蓝色公平、紫色惩罚者。</p>
         </>
       ),
     },
@@ -76,8 +73,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: ['[data-tour-id="node-p0"]', '[data-tour-id="node-w0"]'],
       body: (
         <>
-          <p><b>植物</b>与<b>水源</b>会按速率再生，但存量有上限。</p>
-          <p>第 180 秒起会有一场持续 120 秒的<b>旱灾</b>，再生大幅下降——资源不够分时，规则就开始起作用。</p>
+          <p>植物与水源会再生，但容量有限。第 180 秒起的旱灾会降低再生速度，考验资源分配。</p>
         </>
       ),
     },
@@ -87,9 +83,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="mode-list"]',
       body: (
         <>
-          <p>左侧是「规则」的四个水平：</p>
-          <p><b>无规则</b>、<b>固定配额</b>、<b>阈值调节</b>都容易因物资枯竭而崩溃；<b>协商投票</b>（可接 LLM）通过周期性投票压低配额、形成有效治理而存活。</p>
-          <p>地图、人数、性格、旱灾全部固定，只动这一个变量，才能比出「规则值多少」。</p>
+          <p>左侧可选无规则、固定配额、阈值调节或协商投票。保持种子等条件一致，切换规则比较生存与公平。</p>
         </>
       ),
     },
@@ -99,8 +93,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="controls"]',
       body: (
         <>
-          <p>「开始 / 暂停」运行，下方可切 0.5× / 1× / 2× / 4× / 8× 速度。</p>
-          <p>暂停时一切冻结，可逐个查看居民。真实 LLM 议事在「切换真实联机」中启用。</p>
+          <p>用「开始 / 暂停」控制仿真，并可切换 0.5× 至 8× 速度；暂停后可查看居民。</p>
         </>
       ),
     },
@@ -118,8 +111,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="stats"]',
       body: (
         <>
-          <p>存活人数、可用食物、可用水源、平均生命——一眼看出群体处境。</p>
-          <p>正式研究还要看「存活人秒」与「基尼系数」，这里只做演示概览。</p>
+          <p>这里汇总存活人数、可用食物与水源、平均生命。对照不同规则时还可关注存活人秒和基尼系数。</p>
         </>
       ),
     },
@@ -129,8 +121,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="inspector"]',
       body: (
         <>
-          <p>选中居民后，这里显示生命 / 体力 / 随身库存 / 联盟和当前行动。</p>
-          <p>演示只用颜色区分身份，真实策略由后端接入。</p>
+          <p>选中居民后，可查看生命、体力、随身库存、社会关系与当前行动。</p>
         </>
       ),
     },
@@ -141,12 +132,11 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       gold: true,
       body: (
         <>
-          <p>四类性格共享能力与信息边界，只影响「选择」，不影响战斗力：</p>
-          {traitRow('自私', '优先自身库存与安全，获利时可能抢夺或违规；不预设更强能力。')}
-          {traitRow('慷慨', '有安全储备后帮助已知缺乏者，但不赠送到自己立即短缺。')}
-          {traitRow('公平', '倾向遵守配额、支持均衡分配，但不知道所有人的真实库存。')}
-          {traitRow('惩罚者', '愿意为举报/制裁违规付出成本，但无证据不全图执法。')}
-          <p>信任范围 [−100,100] 随事件更新，仅影响策略、不改变战斗力。</p>
+          <p>性格影响选择，不改变基本能力：</p>
+          {traitRow('自私', '优先自身储备，可能违规或抢夺。')}
+          {traitRow('慷慨', '有余力时帮助缺乏者。')}
+          {traitRow('公平', '倾向遵守配额与均衡分配。')}
+          {traitRow('惩罚者', '有证据时愿意制裁违规。')}
         </>
       ),
     },
@@ -156,8 +146,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="sidebar-links"]',
       body: (
         <>
-          <p>可打开「独立回看窗口」拖动回看，或「导出演示快照」保存本局数据。</p>
-          <p>研究结论可由多种子批量对照与资源账本进一步验证。</p>
+          <p>可在独立窗口回看本局，也可导出演示快照。</p>
         </>
       ),
     },
@@ -167,8 +156,7 @@ export function buildTourSteps(agents: { id: number; personality: string }[]): T
       target: '[data-tour-id="start-button"]',
       body: (
         <>
-          <p>现在轮到你：在左侧选一种治理机制，点「开始」，观察居民如何在有限资源与旱灾下求生。</p>
-          <p>祝实验顺利！</p>
+          <p>选择治理机制，点击「开始」，观察居民如何应对资源短缺与旱灾。</p>
         </>
       ),
     },
@@ -231,7 +219,7 @@ export function TourOverlay({ steps, index, onIndex, onClose }: {
   // 依据目标与卡片高度计算一个“永远在屏幕内”的位置：优先放目标下方，其次上方，都放不下则贴屏幕底部。
   const first = rects[0];
   const vw = viewport.w, vh = viewport.h;
-  const w = Math.min(400, vw - 24);
+  const w = Math.min(420, vw - 28);
   const margin = 10, gap = 12;
   let left = margin, top = margin, above = false;
   if (first) {
