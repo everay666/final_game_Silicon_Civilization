@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0d120f">
+  <meta name="description" content="硅基文明 Silicon Civilization：一个可暂停、可复现的公共资源治理仿真沙盒。在 GitHub Pages 上直接体验浏览器内的确定性本地演示。">
+  <meta property="og:title" content="硅基文明 Silicon Civilization · 公共资源治理仿真沙盒">
+  <meta property="og:description" content="一个岛屿，四种治理方式。直接在浏览器里运行本地演示，观察规则如何影响群体存续与分配公平。">
+  <meta property="og:type" content="website">
+  <title>硅基文明 Silicon Civilization · 公共资源治理仿真沙盒</title>
+  <style>
+    :root {
+      --bg: #0d120f;
+      --surface: #131a15;
+      --surface-2: #18211a;
+      --text: #eef3e8;
+      --muted: #a5b0a0;
+      --faint: #74816f;
+      --line: #2a352b;
+      --accent: #c7f285;
+      --accent-2: #7ad7b3;
+      --blue: #78aefa;
+      --warn: #edc477;
+      --danger: #ef8a74;
+      --wrap: min(1120px, calc(100% - 48px));
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(900px 500px at 82% -8%, rgba(199, 242, 133, .10), transparent 65%),
+        radial-gradient(700px 420px at -5% 18%, rgba(122, 215, 179, .07), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+    ::selection { background: var(--accent); color: var(--bg); }
+    .wrap { width: var(--wrap); margin-inline: auto; }
+    .skip {
+      position: absolute; left: 12px; top: -60px; z-index: 50;
+      background: var(--accent); color: var(--bg); padding: 10px 16px; border-radius: 6px;
+      font-weight: 700; text-decoration: none;
+    }
+    .skip:focus { top: 12px; }
+
+    .site-header {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(13, 18, 15, .84);
+      border-bottom: 1px solid var(--line);
+      backdrop-filter: blur(16px);
+    }
+    .header-inner { min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .brand { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; font-weight: 800; letter-spacing: .01em; }
+    .brand-mark { color: var(--accent); font-size: 24px; line-height: 1; }
+    .brand small { display: block; color: var(--muted); font: 10px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .16em; }
+    nav { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; font-size: 13px; }
+    nav a { color: var(--muted); text-decoration: none; }
+    nav a:hover { color: var(--accent); }
+    .nav-ext { color: var(--text); }
+
+    .hero { display: grid; grid-template-columns: 1.12fr .88fr; gap: 64px; align-items: center; padding: 104px 0 88px; }
+    .eyebrow { margin: 0; color: var(--accent); font: 11px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .18em; }
+    .eyebrow::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 10px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
+    h1 { margin: 24px 0; font-size: clamp(52px, 7.2vw, 88px); font-weight: 850; line-height: 1.08; letter-spacing: -.055em; }
+    h1 span { color: var(--accent); }
+    .lead { max-width: 560px; margin: 0; color: var(--muted); font-size: 17px; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 28px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      min-height: 46px; padding: 11px 20px; border: 1px solid var(--line); border-radius: 8px;
+      color: var(--text); background: transparent; font-weight: 700; font-size: 14px; text-decoration: none;
+      transition: border-color .2s, color .2s, background .2s, transform .2s;
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-2px); }
+    .btn-primary { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+    .btn-primary:hover { background: #d6ffa0; color: var(--bg); }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 0; padding: 0; list-style: none; }
+    .chips li { padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font: 11px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+
+    .hero-visual {
+      overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius);
+      background: linear-gradient(145deg, #172219, #101712);
+      box-shadow: 24px 28px 0 rgba(0, 0, 0, .28);
+      transform: rotate(1.2deg);
+    }
+    .visual-title, .visual-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 13px 16px; color: var(--muted);
+      font: 10px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    .visual-title { border-bottom: 1px solid var(--line); }
+    .visual-foot { border-top: 1px solid var(--line); }
+    .status { display: inline-flex; align-items: center; gap: 7px; color: var(--accent); }
+    .status i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px rgba(199, 242, 133, .10); }
+    .island-svg { display: block; width: 100%; height: auto; background: #0c1510; }
+
+    .section { padding: 80px 0; border-top: 1px solid var(--line); }
+    .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 18px; margin-bottom: 28px; }
+    .section-label { margin: 0; color: var(--accent); font: 11px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .14em; }
+    h2 { margin: 0; font-size: clamp(28px, 3.2vw, 40px); line-height: 1.25; letter-spacing: -.035em; }
+    h3 { margin: 0 0 8px; font-size: 18px; letter-spacing: -.015em; }
+    p { margin: 0 0 14px; }
+    .muted { color: var(--muted); }
+    .small { font-size: 13px; color: var(--muted); }
+
+    .hero > *, .demo-panel > *, .two-col > *, .cards > *, .credits-grid > *, .steps > * { min-width: 0; }
+    .demo-panel {
+      display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 34px; align-items: center;
+      padding: 30px; border: 1px solid #3e5137; border-radius: var(--radius);
+      background: linear-gradient(135deg, rgba(199, 242, 133, .10), rgba(122, 215, 179, .035) 55%, var(--surface));
+    }
+    .demo-panel p { color: var(--muted); }
+    .checklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+    .checklist li { display: flex; gap: 10px; color: var(--muted); font-size: 14px; }
+    .checklist li::before { content: "◇"; color: var(--accent); line-height: 1.75; }
+    .note {
+      margin-top: 18px; padding: 14px 16px; border-left: 3px solid var(--accent);
+      background: rgba(199, 242, 133, .05); color: var(--muted); font-size: 14px;
+    }
+    .note strong { color: var(--text); font-weight: 650; }
+
+    .steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+    .steps li { position: relative; padding: 24px 24px 22px 68px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+    .steps li::before {
+      counter-increment: step; content: counter(step, decimal-leading-zero);
+      position: absolute; left: 22px; top: 25px; color: var(--accent);
+      font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .steps p { margin: 0; color: var(--muted); font-size: 14px; }
+    .callout {
+      display: flex; gap: 14px; margin-top: 22px; padding: 16px 18px;
+      border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 14px;
+      background: rgba(255, 255, 255, .018);
+    }
+    .callout::before { content: "!"; flex: 0 0 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--bg); text-align: center; font-weight: 850; line-height: 22px; }
+    .callout.warn::before { background: var(--warn); }
+
+    .two-col { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 28px; align-items: start; }
+    pre {
+      margin: 18px 0; padding: 18px 20px; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px;
+      background: #08100b; color: #d7e8cd; font: 12px/1.9 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .env-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+    .env-list li { padding: 13px 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted); font-size: 13px; }
+    .env-list b { color: var(--text); }
+
+    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .card { padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(140deg, var(--surface-2), var(--surface)); }
+    .card .tag { display: inline-block; margin-bottom: 16px; color: var(--accent); font: 10px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .12em; }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; }
+
+    .credits-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 30px; }
+    .credits-grid > div { padding: 26px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+    .team-list { margin: 0; padding: 0; list-style: none; }
+    .team-list li { display: grid; grid-template-columns: 74px 1fr; gap: 12px; padding: 9px 0; border-top: 1px dashed var(--line); font-size: 14px; }
+    .team-list li:first-child { border-top: 0; padding-top: 0; }
+    .team-list b { color: var(--text); }
+    .team-list span { color: var(--muted); }
+    .credits-grid p { color: var(--muted); font-size: 14px; }
+    .credits-grid a { color: var(--accent); text-underline-offset: 3px; }
+
+    footer { border-top: 1px solid var(--line); padding: 26px 0 34px; color: var(--faint); font: 11px/1.8 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .footer-inner { display: flex; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+    footer a { color: var(--muted); text-decoration: none; }
+    footer a:hover { color: var(--accent); }
+
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; gap: 48px; padding: 72px 0 64px; }
+      .hero-visual { max-width: 620px; transform: none; box-shadow: 12px 16px 0 rgba(0, 0, 0, .24); }
+      .demo-panel, .two-col, .credits-grid { grid-template-columns: minmax(0, 1fr); }
+      .cards { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 680px) {
+      :root { --wrap: calc(100% - 36px); }
+      .site-header { position: static; }
+      .header-inner { padding: 16px 0; align-items: flex-start; flex-direction: column; gap: 12px; }
+      nav { gap: 12px 16px; }
+      .hero { padding-top: 54px; }
+      h1 { font-size: 52px; }
+      .lead { font-size: 16px; }
+      .section { padding: 58px 0; }
+      .demo-panel { padding: 22px; }
+      .steps { grid-template-columns: 1fr; }
+      .steps li { padding: 20px 20px 20px 60px; }
+      .steps li::before { left: 18px; top: 21px; }
+      .team-list li { grid-template-columns: 64px 1fr; }
+      pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+      h2 { font-size: 30px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .btn { transition: none; }
+      .btn:hover { transform: none; }
+    }
+  </style>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到主要内容</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="硅基文明项目首页">
+        <span class="brand-mark" aria-hidden="true">◇</span>
+        <span>硅基文明<small>SILICON CIVILIZATION</small></span>
+      </a>
+      <nav aria-label="主导航">
+        <a href="#demo">在线演示</a>
+        <a href="#walkthrough">演示步骤</a>
+        <a href="#local">真实后端</a>
+        <a href="#credits">团队与来源</a>
+        <a class="nav-ext" href="https://github.com/everay666/final_game_Silicon_Civilization" target="_blank" rel="noopener">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow">PUBLIC RESOURCES · AGENTIC SIMULATION</p>
+        <h1 id="hero-title">一个岛屿，<br><span>四种治理方式。</span></h1>
+        <p class="lead">在食物和水有限、还会闹旱灾的岛上，观察无规则、固定配额、阈值调节与协商对话如何影响一群居民的存续和分配公平。可暂停、可复现，也可以检查每一步记录。</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="./demo/">打开本地演示 <span aria-hidden="true">→</span></a>
+          <a class="btn" href="#walkthrough">先看演示步骤</a>
+        </div>
+        <ul class="chips" aria-label="演示特点">
+          <li>浏览器内运行</li>
+          <li>不需要 API Key</li>
+          <li>确定性本地演示</li>
+          <li>零安装</li>
+        </ul>
+      </div>
+      <aside class="hero-visual" aria-label="岛屿与居民二维视图示意">
+        <div class="visual-title"><span>LOCAL DEMO · 2D ISLAND VIEW</span><span class="status"><i></i>BROWSER ONLY</span></div>
+        <svg class="island-svg" viewBox="0 0 560 360" aria-hidden="true">
+          <defs>
+            <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+              <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#1e3024" stroke-width="1"/>
+            </pattern>
+            <radialGradient id="island" cx="50%" cy="48%" r="60%">
+              <stop offset="0%" stop-color="#245138"/>
+              <stop offset="100%" stop-color="#12291c"/>
+            </radialGradient>
+          </defs>
+          <rect width="560" height="360" fill="#0b130e"/>
+          <rect width="560" height="360" fill="url(#grid)" opacity=".7"/>
+          <path d="M86 218 C108 146 177 105 258 102 C348 98 449 132 478 205 C497 252 446 292 364 298 C264 305 164 292 111 268 C91 259 78 242 86 218 Z" fill="url(#island)" stroke="#376b4c" stroke-width="1.4"/>
+          <path d="M135 205 C165 167 214 144 275 142 C350 139 416 163 436 208" fill="none" stroke="#4c8a62" stroke-width="1" stroke-dasharray="4 8" opacity=".7"/>
+          <g fill="#2f6f4c">
+            <circle cx="170" cy="172" r="13"/><circle cx="186" cy="181" r="11"/>
+            <circle cx="380" cy="177" r="14"/><circle cx="361" cy="187" r="10"/>
+            <circle cx="278" cy="238" r="10"/>
+          </g>
+          <g fill="#e05a7a">
+            <circle cx="168" cy="168" r="3.7"/><circle cx="181" cy="180" r="3.4"/>
+            <circle cx="380" cy="176" r="4"/><circle cx="363" cy="187" r="3.2"/>
+            <circle cx="278" cy="237" r="3.4"/>
+          </g>
+          <g fill="#4fa8d8">
+            <circle cx="316" cy="128" r="8"/><circle cx="331" cy="142" r="5"/>
+            <circle cx="146" cy="238" r="7"/><circle cx="162" cy="246" r="4.5"/>
+          </g>
+          <g stroke="#0b130e" stroke-width="2">
+            <circle cx="218" cy="199" r="7" fill="#ef8a74"/>
+            <circle cx="246" cy="218" r="7" fill="#7bc7a4"/>
+            <circle cx="289" cy="174" r="7" fill="#78aefa"/>
+            <circle cx="330" cy="222" r="7" fill="#d7a6ed"/>
+            <circle cx="385" cy="238" r="7" fill="#7bc7a4"/>
+            <circle cx="409" cy="204" r="7" fill="#ef8a74"/>
+          </g>
+          <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" fill="#c3d5c5">
+            <text x="146" y="153">FOOD</text>
+            <text x="342" y="118">WATER</text>
+            <text x="252" y="288">ISLAND · 24 × 24 m</text>
+          </g>
+          <g fill="none" stroke="#c7f285" stroke-width="1.2" opacity=".55">
+            <circle cx="278" cy="180" r="118" stroke-dasharray="2 9"/>
+            <circle cx="278" cy="180" r="156" stroke-dasharray="2 12"/>
+          </g>
+        </svg>
+        <div class="visual-foot"><span>2D SVG view · residents &amp; resources</span><span>schematic</span></div>
+      </aside>
+    </section>
+
+    <section class="section wrap" id="demo" aria-labelledby="demo-title">
+      <div class="section-head">
+        <p class="section-label">01 / DEMO</p>
+        <h2 id="demo-title">先在浏览器里试一局</h2>
+      </div>
+      <div class="demo-panel">
+        <div>
+          <p>GitHub Pages 上运行的是项目的<strong>本地演示模式</strong>：前端在浏览器内生成确定性场景，不需要 Python 后端、联网请求或 API Key。它适合理解交互与规则对照，不能替代真实实验记录。</p>
+          <p class="small">真实联机模式、权威快照、事件导出和 LLM 协商请在本机启动后端，见下方说明。</p>
+          <a class="btn btn-primary" href="./demo/">进入工作台 <span aria-hidden="true">→</span></a>
+        </div>
+        <ul class="checklist">
+          <li>开始 / 暂停 / 继续 / 重置与多档速度</li>
+          <li>随机种子、治理机制、居民数与角色配比</li>
+          <li>二维岛屿、居民档案、事件流与独立回看</li>
+          <li>可调旱灾与资源参数；导出演示快照</li>
+        </ul>
+      </div>
+      <p class="note"><strong>数据边界：</strong>本地演示使用确定性演示引擎，界面也会标注“演示数据，非实验结论”。正式对照必须使用真实后端、固定条件与配对种子；一次演示不能推断治理模式的优劣。</p>
+    </section>
+
+    <section class="section wrap" id="walkthrough" aria-labelledby="walkthrough-title">
+      <div class="section-head">
+        <p class="section-label">02 / WALKTHROUGH</p>
+        <h2 id="walkthrough-title">3–5 分钟演示路线</h2>
+      </div>
+      <ol class="steps">
+        <li>
+          <h3>进入工作台</h3>
+          <p>打开演示，点击「进入工作台」。在参数弹窗中保持「本地演示」，不要选择需要后端的「真实联机」。</p>
+        </li>
+        <li>
+          <h3>固定其他条件，选一组规则</h3>
+          <p>填写随机种子，选择治理机制（例如先用「无规则」，再用「固定配额」）。居民数默认 12，可在 2–36 之间调整；四类角色人数合计必须等于居民数。</p>
+        </li>
+        <li>
+          <h3>运行、暂停与观察</h3>
+          <p>点击「按以上参数进入本地演示 →」，再点击「开始」。用暂停 / 继续和 0.5×–8× 速度观察岛屿、资源、居民行动与事件；也可展开「高级环境参数」设置旱灾。</p>
+        </li>
+        <li>
+          <h3>对比与回看</h3>
+          <p>重置后换另一种治理机制，保持种子与其他参数一致。可打开「独立回看窗口」查看当前页面历史的近似逐秒快照，或导出演示 JSON；刷新页面后回看记录会丢失。</p>
+        </li>
+      </ol>
+      <div class="callout">真实后端会提供更严格的权威状态、HTTP / WebSocket 同步、可导出记录与可选 LLM 决策。需要展示这些能力时，请使用下方的本地启动方式。</div>
+    </section>
+
+    <section class="section wrap" id="local" aria-labelledby="local-title">
+      <div class="section-head">
+        <p class="section-label">03 / REAL BACKEND</p>
+        <h2 id="local-title">在本地运行真实后端与 LLM 协商</h2>
+      </div>
+      <div class="two-col">
+        <div>
+          <p>真实后端是一个本机的 FastAPI 服务，前端通过 Vite 代理访问。GitHub Pages 不能运行 Python 服务，因此这部分需要克隆仓库后在本机启动。Windows 上最简单的入口是根目录的一键脚本。</p>
+          <pre><code>git clone https://github.com/everay666/final_game_Silicon_Civilization.git
+cd final_game_Silicon_Civilization
+.\start-all.cmd</code></pre>
+          <p class="small">默认前端在 <code>http://127.0.0.1:5173/</code>，后端在 <code>http://127.0.0.1:8765/</code>。完整依赖、手动启动、测试与实验命令见 <a href="https://github.com/everay666/final_game_Silicon_Civilization#readme">README</a>。</p>
+        </div>
+        <ul class="env-list">
+          <li><b>环境</b>：Windows 10/11；Python 3.11–3.13（推荐 3.13）；Node.js 20.19+ 或 22.12+。</li>
+          <li><b>不需要联网的路线</b>：本地演示模式，不调用模型、不需要 Key。</li>
+          <li><b>真实 LLM 协商</b>：在页面「模型设置」中填写自己的 API Key；它与模型配置只保存在本机被忽略的 <code>llm.local.toml</code>。</li>
+          <li><b>费用与失败</b>：配置 Key 并开启自动提交后可能产生费用；模型超时、限流或预算耗尽会回退，在线结果不保证逐位复现。</li>
+        </ul>
+      </div>
+      <div class="callout warn">不要把 API Key、密码或验证码写进 GitHub 提交、Issue 或演示页面。仓库的跟踪文件中不包含真实密钥；本地 <code>llm.local.toml</code> 已被忽略。</div>
+    </section>
+
+    <section class="section wrap" id="scope" aria-labelledby="scope-title">
+      <div class="section-head">
+        <p class="section-label">04 / SCOPE</p>
+        <h2 id="scope-title">它是什么，不是什么</h2>
+      </div>
+      <div class="cards">
+        <article class="card">
+          <span class="tag">WHAT IT IS</span>
+          <h3>公共资源治理实验台</h3>
+          <p>一个有限食物、水与可再生资源的岛屿仿真。用同一套居民行为，在多种治理规则和旱灾条件下观察存续与分配，并保留可检查的事件与指标。</p>
+        </article>
+        <article class="card">
+          <span class="tag">WHY IT MATTERS</span>
+          <h3>规则是可修订的变量</h3>
+          <p>项目把“规则如何制定、能否在危机中修改”做成可操作对象。它关注机制对照，而不是用一段动画宣称某一种制度必然更好。</p>
+        </article>
+        <article class="card">
+          <span class="tag">KNOWN LIMITS</span>
+          <h3>不是公网产品，也不是真实社会结论</h3>
+          <p>真实后端面向本机教学与研究，单 worker、无账号与多用户。当前回归并非全绿；本地演示与真实数据严格分开。正式结论需要多种子对照和用户证据。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap" id="credits" aria-labelledby="credits-title">
+      <div class="section-head">
+        <p class="section-label">05 / CREDITS</p>
+        <h2 id="credits-title">团队、来源与许可</h2>
+      </div>
+      <div class="credits-grid">
+        <div>
+          <h3>团队分工</h3>
+          <ul class="team-list">
+            <li><b>林升键</b><span>前端：React + TypeScript + Vite，本地演示与联机界面、二维岛屿可视化、参数与治理控制、教程和发布。</span></li>
+            <li><b>易天瑞</b><span>后端：权威仿真、资源生态与治理、HTTP / WebSocket 接口、验收。</span></li>
+            <li><b>陈致胜</b><span>LLM 决策模块：策略、模型接入、预算、记录与 CLI。</span></li>
+            <li><b>翁琦凯</b><span>实验记录、批量运行、统计与成本估计。</span></li>
+            <li><b>刘锴桐</b><span>配置校验、QA 与集成测试。</span></li>
+          </ul>
+        </div>
+        <div>
+          <h3>复用与来源</h3>
+          <p>本项目由课程小组共同完成。前端使用 React、Three.js、@react-three/fiber、@react-three/drei、Vite（MIT）和 Lucide（ISC）；后端使用 FastAPI、Pydantic（MIT）以及 Uvicorn、Starlette、httpx、websockets（BSD-3-Clause）。这些依赖保留各自的许可证，详见仓库的锁文件与包元数据。</p>
+          <p>学术参考：G. Piatti 等，<a href="https://arxiv.org/abs/2404.16698" target="_blank" rel="noopener">“Cooperate or Collapse: Emergence of Sustainable Cooperation in a Society of LLM Agents”</a>，NeurIPS 2024。GovSim 仅作为研究问题的概念对标；本仓库不包含 GovSim 的代码、数据或素材。</p>
+          <p>仓库未添加项目级开源许可证，公开可见不等于授权复用；除第三方依赖各自的许可证外，请先取得团队许可。仓库中未发现第三方图片、音频或视频素材，界面图标来自 lucide-react。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <span>硅基文明 Silicon Civilization · Final Group Project</span>
+      <span><a href="https://github.com/everay666/final_game_Silicon_Civilization">源代码</a> · <a href="https://everay666.github.io/">个人主页</a> · <a href="#top">回到顶部 ↑</a></span>
+    </div>
+  </footer>
+</body>
+</html>
