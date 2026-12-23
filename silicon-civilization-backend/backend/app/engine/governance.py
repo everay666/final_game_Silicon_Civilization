@@ -6,7 +6,23 @@ from math import dist, isfinite
 
 QUOTAS = {"food": (2, 4, 6), "water": (2, 4, 8)}
 INITIAL_QUOTAS = {"food": 4, "water": 4}
+# Mutable rules an alliance may amend by vote. Quotas remain the authoritative
+# harvest limit (alliance.quotas) and are mirrored here; meeting_period and
+# vote_rule change the governance loop itself. Choices are closed sets so a
+# proposal can never reach an unsupported value.
+RULES = {
+    "food_quota": {"choices": (2, 4, 6), "default": 4},
+    "water_quota": {"choices": (2, 4, 8), "default": 4},
+    "meeting_period": {"choices": (30, 60, 120), "default": 60},
+    "vote_rule": {"choices": ("majority", "two_thirds"), "default": "majority"},
+}
+DEFAULT_RULES = {name: spec["default"] for name, spec in RULES.items()}
 EPS = 1e-9
+# How long a formation application stays actionable. It used to be 30 s, which
+# is exactly one council period: the recipient only re-decides 30 s later, so
+# every application expired before anyone could ever accept it and no alliance
+# could form from scratch. Three periods give both sides a real window.
+FORMATION_WINDOW = 90.0
 
 
 @dataclass
@@ -28,6 +44,8 @@ class Proposal:
     application: str | None = None
     resource: str | None = None
     quota: int | None = None
+    rule: str | None = None
+    value: int | str | None = None
     evidence: str | None = None
     deadline: float | None = None
     eligible: set[str] = field(default_factory=set)
@@ -46,6 +64,7 @@ class Alliance:
     current: Proposal | None = None
     used: dict[tuple[str, str], float] = field(default_factory=dict)
     usage_window: int = 0
+    rules: dict = field(default_factory=lambda: dict(DEFAULT_RULES))
 
 
 @dataclass(frozen=True)
@@ -169,13 +188,14 @@ class Governance:
             return None
         return {"id": prop.id, "kind": prop.kind, "proposer_id": prop.proposer,
                 "deadline": prop.deadline, "target_id": prop.target, "resource": prop.resource,
-                "quota": prop.quota, "eligible": sorted(prop.eligible), "votes_cast": len(prop.votes)}
+                "quota": prop.quota, "rule": prop.rule, "value": prop.value,
+                "eligible": sorted(prop.eligible), "votes_cast": len(prop.votes)}
 
     def _alliance_dict(self, alliance):
         return {"id": alliance.id, "members": sorted(alliance.members),
                 "quotas": dict(alliance.quotas), "founded_at": alliance.founded_at,
                 "next_meeting_at": alliance.next_meeting_at, "proposal": self._proposal_dict(alliance.current),
-                "no_attack": True, "no_rob": True}
+                "rules": dict(alliance.rules), "no_attack": True, "no_rob": True}
 
     def snapshot(self):
         return [self._alliance_dict(a) for a in self._alliances.values()]
@@ -205,6 +225,16 @@ class Governance:
         if not isinstance(value, str) or not value:
             raise ValueError("expected a nonempty identifier")
         return value
+
+    def awaiting(self, world, agent_id):
+        """True while this resident has an open (pending or approved) application.
+
+        The baseline forager must not walk an applicant away from the spot: the
+        approve/join handshake has to complete before the resident wanders off,
+        and a resident that leaves strands its own application until it expires.
+        """
+        return any(app.applicant == agent_id and world.sim_time < app.expires_at
+                   for app in self._applications.values())
 
     def _free(self, world, agent_id):
         return (self._alive(world, agent_id) and self.membership(agent_id) is None
@@ -240,12 +270,14 @@ class Governance:
             if app is None or world.sim_time >= app.expires_at:
                 raise ValueError("application is missing or expired")
             if action == "accept":
+                # Proximity was required when the application was FILED; answering
+                # it later must not need the pair to still be co-located, or an
+                # applicant who walked off to forage can never be admitted.
                 if (app.target != agent_id or app.alliance is not None or app.approved
-                        or not self._free(world, agent_id) or not self._free(world, app.applicant)
-                        or not self._near(world, agent_id, app.applicant)):
+                        or not self._free(world, agent_id) or not self._free(world, app.applicant)):
                     raise ValueError("this formation application cannot be accepted")
                 app.approved = True
-                app.expires_at = world.sim_time + 30
+                app.expires_at = world.sim_time + FORMATION_WINDOW
                 world.emit("alliance_application_approved", application_id=app.id, agent_id=agent_id,
                            applicant_id=app.applicant, expires_at=app.expires_at)
                 return {"application_id": app.id, "approved": True}
@@ -287,7 +319,8 @@ class Governance:
                     (alliance is not None and a.alliance == alliance.id))
                for a in self._applications.values()):
             raise ValueError("application already pending")
-        expires = world.sim_time + 30 if alliance is None else alliance.next_meeting_at + 10 + EPS
+        expires = (world.sim_time + FORMATION_WINDOW if alliance is None
+                   else alliance.next_meeting_at + 10 + EPS)
         app = Application(self._id("application"), agent_id, target,
                           alliance.id if alliance else None, expires)
         self._applications[app.id] = app
@@ -302,7 +335,11 @@ class Governance:
         if not app.approved or not self._free(world, app.applicant) or world.sim_time >= app.expires_at:
             return False
         if app.alliance is None:
-            return self._free(world, app.target) and self._near(world, app.applicant, app.target)
+            # Formation: proximity was already required when the application was
+            # filed, so the final join is not re-gated on distance. Re-checking it
+            # made every approved pair fail once either side walked off to forage,
+            # which is why zero alliances ever formed from scratch.
+            return self._free(world, app.target)
         alliance = self._alliances.get(app.alliance)
         return (alliance is not None and len(alliance.members) < 6
                 and any(self._near(world, app.applicant, m) for m in alliance.members))
@@ -323,6 +360,14 @@ class Governance:
                     or type(quota) is not int or quota not in QUOTAS[resource]):
                 raise ValueError("unsupported quota amendment")
             prop = Proposal(self._id("proposal"), kind, agent_id, resource=resource, quota=quota)
+        elif kind == "rule":
+            _, rule, value = self._args(payload, "kind", "rule", "value")
+            rule = self._string(rule)
+            spec = RULES.get(rule)
+            if (self.mode != "negotiated" or spec is None or value not in spec["choices"]
+                    or value == alliance.rules.get(rule, spec["default"])):
+                raise ValueError("unsupported rule amendment")
+            prop = Proposal(self._id("proposal"), kind, agent_id, rule=rule, value=value)
         elif kind == "expel":
             _, target, event_id = self._args(payload, "kind", "target_id", "evidence_id")
             target, event_id = self._string(target), self._string(event_id)
@@ -389,7 +434,8 @@ class Governance:
                 del self._applications[app.id]
                 if app.alliance is None:
                     alliance = Alliance(self._id("alliance"), {agent, app.target}, world.sim_time,
-                                        world.sim_time + 60, dict(INITIAL_QUOTAS) if self.mode != "none" else {})
+                                        world.sim_time + 60, dict(INITIAL_QUOTAS) if self.mode != "none" else {},
+                                        rules=dict(DEFAULT_RULES) if self.mode != "none" else {})
                     self._alliances[alliance.id] = alliance
                     for member in alliance.members:
                         self._members[member] = alliance.id
@@ -410,9 +456,24 @@ class Governance:
         old = alliance.quotas[resource]
         if old != quota:
             alliance.quotas[resource] = quota
+            alliance.rules[f"{resource}_quota"] = quota
             world.emit("alliance_quota_changed", alliance_id=alliance.id, resource=resource,
                        old_quota=old, new_quota=quota, source=source, proposal_id=proposal_id,
                        effective_sim_time=world.sim_time)
+
+    @staticmethod
+    def _rule_change(world, alliance, rule, value, source, proposal_id=None):
+        """Apply an amended rule; quota rules keep alliance.quotas authoritative."""
+        old = alliance.rules.get(rule, DEFAULT_RULES.get(rule))
+        if old == value:
+            return
+        if rule in ("food_quota", "water_quota"):
+            Governance._quota_change(world, alliance, rule.split("_")[0], value, source, proposal_id)
+        else:
+            alliance.rules[rule] = value
+        world.emit("alliance_rule_changed", alliance_id=alliance.id, rule=rule,
+                   old_value=old, new_value=value, source=source, proposal_id=proposal_id,
+                   effective_sim_time=world.sim_time)
 
     def _threshold(self, world, alliance):
         # One deterministic check on the existing meeting cadence; no access to private inventories.
@@ -427,7 +488,7 @@ class Governance:
 
     def _start_meeting(self, world, alliance):
         opened_at = alliance.next_meeting_at
-        alliance.next_meeting_at += 60
+        alliance.next_meeting_at += alliance.rules.get("meeting_period", 60)
         if self.mode == "threshold":
             self._threshold(world, alliance)
         if not alliance.waiting:
@@ -449,7 +510,10 @@ class Governance:
         alliance.current = None
         eligible = {m for m in prop.eligible if m in alliance.members and self._alive(world, m)}
         yes = sum(prop.votes.get(m) == "yes" for m in eligible)
-        passed = bool(eligible) and yes * 2 > len(eligible)
+        if alliance.rules.get("vote_rule", "majority") == "two_thirds":
+            passed = bool(eligible) and yes * 3 > len(eligible) * 2
+        else:
+            passed = bool(eligible) and yes * 2 > len(eligible)
         reason = "passed" if passed else "no_majority"
         if passed and prop.kind == "admit":
             app = self._applications.get(prop.application)
@@ -467,11 +531,13 @@ class Governance:
         if not passed:
             self._expire_application(world, prop.application, reason)
         elif prop.kind == "admit":
-            app.approved, app.expires_at = True, world.sim_time + 30
+            app.approved, app.expires_at = True, world.sim_time + FORMATION_WINDOW
             world.emit("alliance_application_approved", alliance_id=alliance.id,
                        application_id=app.id, applicant_id=app.applicant, expires_at=app.expires_at)
         elif prop.kind == "quota":
             self._quota_change(world, alliance, prop.resource, prop.quota, "vote", prop.id)
+        elif prop.kind == "rule":
+            self._rule_change(world, alliance, prop.rule, prop.value, "vote", prop.id)
         elif prop.kind == "expel":
             self._remove_member(world, prop.target, "expelled")
 

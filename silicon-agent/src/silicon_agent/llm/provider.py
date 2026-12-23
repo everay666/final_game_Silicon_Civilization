@@ -111,14 +111,19 @@ class SDKProvider:
         finished = False
         valid = True
         async with AsyncOpenAI(**options) as client:
-            stream = await client.chat.completions.create(
-                model=request.model,
-                messages=[{"role": "system", "content": request.prompt.system_text},
-                          {"role": "user", "content": request.prompt.user_text}],
-                max_completion_tokens=request.max_output_tokens,
-                response_format={"type": "json_object"},
-                stream=True,
-            )
+            options_body = {
+                "model": request.model,
+                "messages": [{"role": "system", "content": request.prompt.system_text},
+                             {"role": "user", "content": request.prompt.user_text}],
+                "max_completion_tokens": request.max_output_tokens,
+                "stream": True,
+            }
+            # Opt-in only: a gateway may reject json_object on a streamed request
+            # (500) or any non-streamed request (400). The strict parser accepts
+            # plain text JSON either way, so "text" is the safe default.
+            if self.profile.response_format == "json_object":
+                options_body["response_format"] = {"type": "json_object"}
+            stream = await client.chat.completions.create(**options_body)
             # Close on cancellation/partial output. No gateway-specific stream_options.
             try:
                 async with stream:

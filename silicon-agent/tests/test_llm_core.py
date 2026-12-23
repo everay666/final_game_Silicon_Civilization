@@ -48,7 +48,7 @@ def decide(facade, **kwargs):
 @pytest.mark.parametrize("field,value", [
     ("max_retries", 2), ("max_retries", -1), ("max_retries", True),
     ("max_output_tokens", 301), ("max_output_tokens", 0), ("max_output_tokens", True),
-    ("max_input_characters", 12001), ("max_concurrency", 3),
+    ("max_input_characters", 12001), ("max_concurrency", 0), ("max_concurrency", 37),
     ("max_requests_per_run", 241), ("timeout_wall_seconds", 15.01),
     ("timeout_wall_seconds", float("nan")), ("enabled", "true"),
     ("driver", "arbitrary-package"),
@@ -280,7 +280,9 @@ def test_concurrency_shared_across_profiles():
                     return ProviderResult(json.dumps({k: body[k] for k in IDENTITY} | {"candidate_index": 0}))
                 finally:
                     active -= 1
-        budget = SharedBudget()
+        # The SHARED budget owns the global ceiling; per-profile lanes stay
+        # wider (default 12) so only the shared cap can bound peak concurrency.
+        budget = SharedBudget(max_concurrency=2)
         facades = [LLMFacade(profile(driver=d), budget, BlockingEcho())
                    for d in ("openai", "anthropic", "google-genai")]
         tasks = [asyncio.create_task(decide(f, agent_id=f"a{i}", request_id=f"req{i}"))

@@ -104,6 +104,32 @@ def test_post_partial_update_keeps_existing_key(client):
     assert client.app.state.agent_model_runtime.profiles["default"].api_key == SECRET
 
 
+def test_post_forwards_response_format_only_when_explicitly_chosen(client, monkeypatch):
+    """The settings form must be able to opt out of json_object (gateway 500/400)."""
+    runtime = client.app.state.agent_model_runtime
+    original = runtime.apply_settings
+    captured = []
+
+    def capture(updates, *, config_path=None):
+        captured.append(dict(updates))
+        return original(updates, config_path=config_path)
+
+    monkeypatch.setattr(runtime, "apply_settings", capture)
+
+    chosen = client.post("/api/agent-integration/model-settings", json={"response_format": "text"})
+    assert chosen.status_code == 200
+    assert captured[-1]["response_format"] == "text"
+    assert "api_key" not in captured[-1] and SECRET not in json.dumps(chosen.json())
+
+    partial = client.post("/api/agent-integration/model-settings", json={"model": "offline-c"})
+    assert partial.status_code == 200
+    assert "response_format" not in captured[-1]
+
+    rejected = client.post("/api/agent-integration/model-settings", json={"response_format": "xml"})
+    assert rejected.status_code == 422
+    assert len(captured) == 2
+
+
 def test_post_rejects_invalid_base_url_without_echoing_secret(client):
     response = client.post("/api/agent-integration/model-settings", json={
         "base_url": "https://user:" + SECRET + "@example.com"})

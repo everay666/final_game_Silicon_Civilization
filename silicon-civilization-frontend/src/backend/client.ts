@@ -1,5 +1,5 @@
-import { parseSnapshot, record } from './dto.ts';
-import type { BackendSnapshot, EventPage, IntegrationStatus, JsonRecord, MockPayload, MockResult, Observation, RunSettings } from './dto.ts';
+import { parsePerAgentEffect, parseSnapshot, record } from './dto.ts';
+import type { BackendSnapshot, EventPage, IntegrationStatus, JsonRecord, MockPayload, MockResult, ModelSettingsUpdate, Observation, PerAgentEffect, RunSettings } from './dto.ts';
 import { creationPayload } from './dto.ts';
 
 export class ApiError extends Error {
@@ -37,9 +37,11 @@ export interface ModelSettings {
   profile: string; configured: boolean; enabled: boolean;
   driver: string | null; provider: string | null; model: string | null; base_url: string | null;
   has_key: boolean; ready: boolean; reasons: string[]; automatic: boolean; persisted?: boolean;
+  // Gateway response format: 'text' (field not sent) or 'json_object'. Absent means text.
+  response_format?: string;
 }
 export const modelSettings = () => request<ModelSettings>('/api/agent-integration/model-settings');
-export const updateModelSettings = (body: { driver?: string; provider?: string; model?: string; base_url?: string; api_key?: string }) =>
+export const updateModelSettings = (body: ModelSettingsUpdate) =>
   request<ModelSettings>('/api/agent-integration/model-settings', { method: 'POST', body: JSON.stringify(body) });
 
 // Per-agent automatic dispatcher observability (read-only, no credentials).
@@ -56,6 +58,8 @@ export interface AutomaticDetail {
   pending_request_id: string | null; last_request_id: string | null;
   last_source: string | null; last_reason: string | null; stop_reason: string | null;
   thinking_agent_id?: string | null; agent_detail?: Record<string, AgentDecisionDetail>;
+  // Concurrency observability added with the 12-lane dispatcher; older payloads omit it.
+  thinking_agent_ids?: string[]; lanes_busy?: number; max_lanes?: number; excluded_agents?: string[];
 }
 export interface ModelStatus {
   installed: boolean; automatic: boolean; model: boolean; mode: string; run_id: string;
@@ -73,6 +77,16 @@ export interface ModelStageRecord extends JsonRecord {
 export interface ModelRecordsExport { run_id: string; records: JsonRecord[]; stages: ModelStageRecord[]; native_usage: JsonRecord[] }
 export const modelStatus = () => request<ModelStatus>('/api/agent-integration/model-status');
 export const modelRecords = (runId: string) => request<ModelRecordsExport>(`/api/agent-integration/model-records?run_id=${part(runId)}`);
+// Per-agent effect table. The deadline is owned by the caller's poll tick, so the
+// request never piles up; errors reuse the shared ApiError / TransportError paths.
+function deadline(ms: number): AbortSignal | undefined {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
+}
+export const perAgentEffect = (runId?: string) => request<unknown>(
+  `/api/agent-integration/model-per-agent${runId ? `?run_id=${part(runId)}` : ''}`, { signal: deadline(8000) });
+export async function fetchPerAgentEffect(runId?: string): Promise<PerAgentEffect> {
+  return parsePerAgentEffect(await perAgentEffect(runId));
+}
 export const mockStep = (run_id: string, agent_id: string, request_id: string, payload: MockPayload) => request<MockResult>('/api/agent-integration/steps', { method: 'POST', body: JSON.stringify({ run_id, agent_id, request_id, payload, ttl_ticks: 200 }) });
 export const requestId = () => `ui_${crypto.randomUUID().replaceAll('-', '_')}`;
 export const exportUrl = (run: string) => `/api/runs/${part(run)}/export`;

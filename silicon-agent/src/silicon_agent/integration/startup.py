@@ -56,6 +56,33 @@ def _seconds(env: Mapping[str, str], name: str, default: float, low: float, high
     return number
 
 
+_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _agent_ids(env: Mapping[str, str], name: str) -> tuple[str, ...]:
+    """Comma-separated agent_ids; empty/unset means "exclude nobody".
+
+    Malformed input reports the variable name only (never the submitted value),
+    because the values themselves are operator-configured.
+    """
+    value = env.get(name)
+    if value is None:
+        return ()
+    if not isinstance(value, str):
+        raise _fail(name)
+    text = value.strip()
+    if not text:
+        return ()
+    selected: list[str] = []
+    for part in text.split(","):
+        token = part.strip()
+        if _AGENT_ID.fullmatch(token) is None:
+            raise _fail(name)
+        if token not in selected:
+            selected.append(token)
+    return tuple(selected)
+
+
 def configure_from_environment(app: Any, *, environ: Mapping[str, str] | None = None) -> None:
     """Validate explicit configuration, then compose the existing installer.
 
@@ -75,9 +102,16 @@ def configure_from_environment(app: Any, *, environ: Mapping[str, str] | None = 
             or any(ord(character) < 32 for character in profile)):
         raise _fail("SILICON_LLM_AUTO_PROFILE")
     max_steps = _integer(env, "SILICON_LLM_AUTO_MAX_STEPS", 3, 1, 240)
+    concurrency = _integer(env, "SILICON_LLM_AUTO_CONCURRENCY", 12, 1, 36)
+    council = _seconds(env, "SILICON_LLM_AUTO_COUNCIL_INTERVAL", 30.0, 1.0, 600.0)
+    storm = _integer(env, "SILICON_LLM_AUTO_FALLBACK_STORM", 5, 0, 100)
+    excluded_agents = _agent_ids(env, "SILICON_LLM_AUTO_EXCLUDE_AGENTS")
     poll = _seconds(env, "SILICON_LLM_AUTO_POLL_SECONDS", 0.5, 0.05, 60.0)
     wall = _seconds(env, "SILICON_LLM_AUTO_MAX_WALL_SECONDS", 300.0, 1.0, 3600.0)
     path = env.get("SILICON_LLM_CONFIG")
+    deliberation = env.get("SILICON_DELIBERATION_MODE", "pause")
+    if deliberation not in ("pause", "off"):
+        raise _fail("SILICON_DELIBERATION_MODE")
     profiles = {}
     if path is not None:
         if not isinstance(path, str) or not path.strip():
@@ -97,7 +131,12 @@ def configure_from_environment(app: Any, *, environ: Mapping[str, str] | None = 
         automatic = AutomaticModelConfig(enabled=enabled, profile=profile,
                                          poll_interval_seconds=poll,
                                          max_steps_per_run=max_steps,
-                                         max_wall_seconds_per_run=wall)
+                                         max_wall_seconds_per_run=wall,
+                                         max_concurrency=concurrency,
+                                         council_interval_sim_seconds=council,
+                                         excluded_agents=excluded_agents,
+                                         fallback_storm_threshold=storm)
     except ValueError:
         raise _fail("automatic settings") from None
-    install(app, profiles=profiles, automatic=automatic, config_path=path)
+    install(app, profiles=profiles, automatic=automatic, config_path=path,
+            deliberation=deliberation)

@@ -13,7 +13,7 @@ from .enums import DecisionMode
 class LLMLimits(ContractModel):
     """Legacy import retained, with the approved ceilings now enforced."""
 
-    max_concurrency: int = Field(strict=True, ge=1, le=2)
+    max_concurrency: int = Field(strict=True, ge=1, le=36)
     max_requests_per_run: int = Field(strict=True, ge=1, le=240)
     max_output_tokens: int = Field(strict=True, ge=1, le=300)
     timeout_wall_seconds: float = Field(strict=True, gt=0, le=15, allow_inf_nan=False)
@@ -33,7 +33,15 @@ class LLMProfile(ContractModel):
     api_key: str = Field(default="", max_length=512,
                          validation_alias=AliasChoices("api_key", "apiKey"))
     base_url: str | None = None
-    max_concurrency: int = Field(default=2, ge=1, le=2)
+    # Request shape, not a strategy knob. "text" (default) sends NO
+    # response_format field at all: some OpenAI-compatible gateways answer
+    # 500/400 as soon as a streamed request carries json_object. "json_object"
+    # is opt-in for providers that genuinely support strict JSON mode.
+    response_format: Literal["text", "json_object"] = "text"
+    # In-flight SDK requests. Keep this at least as large as the automatic lane
+    # count: a decision only lives 200 ticks, so a request waiting behind a
+    # narrower semaphore is wasted money.
+    max_concurrency: int = Field(default=6, ge=1, le=36)
     max_requests_per_run: int = Field(default=240, ge=1, le=240)
     max_output_tokens: int = Field(default=300, ge=1, le=300)
     max_input_characters: int = Field(default=12000, ge=1, le=12000)

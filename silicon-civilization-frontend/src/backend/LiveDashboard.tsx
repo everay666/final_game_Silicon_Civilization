@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { DashboardLayout } from '../Dashboard';
-import { downloadRun, modelRecords, modelStatus } from './client';
+import { downloadRun, fetchPerAgentEffect, modelRecords, modelStatus } from './client';
 import type { ModelRecordsExport, ModelStatus } from './client';
-import { number, roleLabels } from './dto';
-import type { BackendSnapshot, Resident, RunSettings } from './dto';
+import { normalizeAutomaticConcurrency, number, parseDeliberation, roleLabels } from './dto';
+import type { BackendSnapshot, PerAgentEffect, Resident, RunSettings } from './dto';
 import { useBackendRun } from './useBackendRun';
 import { RunSetup, liveModes } from './RunSetup';
 import { WorldView, roleColors, displayName } from './WorldView';
@@ -40,14 +40,19 @@ export default function LiveDashboard({ initialSnapshot, initialSettings, onHome
   const [model, setModel] = useState<ModelStatus | null>(null);
   const [modelRecordsState, setModelRecordsState] = useState<ModelRecordsExport | null>(null);
   const [modelError, setModelError] = useState('');
+  // Per-agent effect table + 12-lane concurrency come from the same 1500ms tick.
+  const [perAgent, setPerAgent] = useState<PerAgentEffect | null>(null);
+  const [perAgentError, setPerAgentError] = useState('');
   useEffect(() => {
-    setModel(null); setModelRecordsState(null); setModelError('');
+    setModel(null); setModelRecordsState(null); setModelError(''); setPerAgent(null); setPerAgentError('');
     let alive = true;
     async function poll() {
       try { const status = await modelStatus(); if (alive) setModel(status); }
       catch (cause) { if (alive) setModelError(String(cause)); }
       try { const rows = await modelRecords(s.run_id); if (alive) setModelRecordsState(rows); }
       catch { /* keep the previous records on transient failures */ }
+      try { const effect = await fetchPerAgentEffect(s.run_id); if (alive) { setPerAgent(effect); setPerAgentError(''); } }
+      catch (cause) { if (alive) setPerAgentError(String(cause)); }
     }
     void poll();
     const timer = window.setInterval(() => { void poll(); }, 1500);
@@ -71,6 +76,11 @@ export default function LiveDashboard({ initialSnapshot, initialSettings, onHome
   const active = s.status === 'RUNNING';
   const nextAction = s.status === 'READY' ? 'start' : active ? 'pause' : s.status === 'PAUSED' ? 'resume' : null;
   const automaticOn = model?.automatic_detail.enabled === true;
+  // 12-lane dispatcher: several residents can think at once, so the map halo takes the whole list.
+  const concurrency = normalizeAutomaticConcurrency(model?.automatic_detail);
+  const thinkingIds = concurrency.thinking_agent_ids;
+  // Deliberation window: the authoritative clock pauses while residents think.
+  const deliberation = parseDeliberation(s.deliberation);
   async function fullscreen() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen(); else await fullRef.current?.requestFullscreen();
@@ -80,6 +90,7 @@ export default function LiveDashboard({ initialSnapshot, initialSettings, onHome
     <div className="section-caption">真实后端控制 <span>{automaticOn ? 'MODEL AUTO' : 'MANUAL'}</span></div>
     <div className="backend-disclaimer">{automaticOn ? <>模型自动决策 · LLM 已启用<br/>所有状态由 8765 后端确认</> : <>规则策略模式 · 未启用 LLM<br/>所有状态由 8765 后端确认</>}</div>
     <div className="time-card"><span>模拟时间 · {s.status}</span><strong>{clock(s.sim_time)} <small>{s.scenario === 'full' ? '/ 10:00' : '/ 未提供'}</small></strong></div>
+    {deliberation.frozen && <div className="deliberation-banner" role="status"><span className="deliberation-dot"/>议事中 · 模拟时间冻结<small>{deliberation.stalls} 次挂起 · 累计 {deliberation.stalled_seconds.toFixed(1)} s</small></div>}
     <div className="controls"><button className="primary" disabled={live.busy || !nextAction} onClick={() => { if (nextAction) void live.control(nextAction); }}>{live.busy ? '等待确认…' : active ? '暂停' : s.status === 'PAUSED' ? '继续' : s.status === 'READY' ? '开始' : '已结束'}</button><button disabled={live.busy || !['RUNNING', 'PAUSED'].includes(s.status)} onClick={() => { void live.control('finish'); }}>结束</button></div>
     <div className="speed"><span>真实倍速</span><div>{[.5, 1, 2, 4, 8].map(speed => <button key={speed} className={s.speed === speed ? 'selected' : ''} disabled={live.busy || s.status === 'FINISHED'} onClick={() => { void live.control('set_speed', speed); }}>{speed}×</button>)}</div></div>
     <button className="backend-config-btn" onClick={() => setShowSetup(v => !v)}>⚙ 实时配置（新局参数）</button>
@@ -94,20 +105,20 @@ export default function LiveDashboard({ initialSnapshot, initialSettings, onHome
       <div className="workspace compact-workspace"><div className="world-card world-stage" ref={fullRef}>
         <div className="card-heading"><div><span className="panel-label">BACKEND WORLD VIEW</span><h2>权威二维全景 <small>{number(s.width) && number(s.height) ? `${s.width} × ${s.height} m` : '尺寸未提供'}</small></h2></div><div className="world-tools"><span className={'status ' + (active ? 'running' : '')}>{s.status}</span><button className="fullscreen-button" onClick={() => { void fullscreen(); }}>{expanded ? '退出全屏' : '全屏观察'}</button></div></div>
         {s.drought === true && <div className="drought">☀ 后端确认：旱灾进行中</div>}
-        <div className="canvas-wrap"><WorldView snapshot={s} selected={selected} onSelect={setSelected} thinking={model?.automatic_detail.thinking_agent_id ?? null}/></div>
+        <div className="canvas-wrap"><WorldView snapshot={s} selected={selected} onSelect={setSelected} thinking={thinkingIds}/></div>
         <div className="world-footer"><span>直接显示后端坐标，不推测目标、不本地推进</span><span>{s.tick_id !== undefined ? `TICK ${s.tick_id}` : 'tick 未提供'}</span></div>
       </div><aside className="inspector compact-inspector"><div className="tabs"><button className={panel === 'resident' ? 'active' : ''} onClick={() => setPanel('resident')}>居民</button><button className={panel === 'events' ? 'active' : ''} onClick={() => setPanel('events')}>事件 {live.events.length}</button><button className={panel === 'decisions' ? 'active' : ''} onClick={() => setPanel('decisions')}>对话决策</button><button className={panel === 'model' ? 'active' : ''} onClick={() => setPanel('model')}>模型设置</button></div>
         <div className="backend-agent-picker"><label>明确选择居民<select aria-label="选择后端居民" value={selected ?? ''} onChange={e => setSelected(e.target.value || null)}><option value="">尚未选择…</option>{s.agents.map(item => <option key={item.id} value={item.id}>{item.id}{item.alive === false ? '（已死亡）' : ''}</option>)}</select></label></div>
         {panel === 'resident' && (agent ? <ResidentProfile key={`${s.run_id}:${agent.id}`} agent={agent} snapshot={s}/> : <p className="backend-empty">请选择居民；无演示姓名、无默认虚构身份。</p>)}
         {panel === 'events' && <div className="events backend-events"><div className="model-disclaimer">真实后端事件；不是 LLM 对话。按 event_id 去重。{live.droppedEvents !== undefined && <p>后端报告丢弃事件数：{live.droppedEvents}</p>}</div>{[...live.events].reverse().map(event => <details className="event" key={event.event_id ?? JSON.stringify(event)}><summary>{clock(event.sim_time)} · {event.kind ?? event.type as string ?? '类型未提供'}</summary><pre>{JSON.stringify(event, null, 2)}</pre></details>)}{live.events.length === 0 && <p>尚未收到事件（不是自动生成占位事件）。</p>}</div>}
-        {panel === 'decisions' && <ModelDecisionPanel status={model} records={modelRecordsState} snapshot={s} selected={selected} onSelect={setSelected} error={modelError}/>}
+        {panel === 'decisions' && <ModelDecisionPanel status={model} records={modelRecordsState} perAgent={perAgent} perAgentError={perAgentError} snapshot={s} selected={selected} onSelect={setSelected} error={modelError}/>}
         {panel === 'model' && <ModelSettingsPanel key={`settings:${s.run_id}`}/>}
       </aside></div>
       <div className="compact-footer"><span>当前后端：{liveModes.find(mode => mode.value === s.quota_mode)?.label ?? s.quota_mode ?? '模式未提供'} · 联盟配额见居民档案</span><span>全景仅供 viewer；不作为策略输入 · 旱灾不预测</span></div>
     </div>
-    {(model?.automatic_detail.thinking_agent_id || councilOpen) && <div className="council-float">
+    {(thinkingIds.length > 0 || councilOpen) && <div className="council-float">
       <button className="council-float-btn" onClick={() => setCouncilOpen(v => !v)}>
-        <span className="green-dot"/> 🏛️ 议事投票{model?.automatic_detail.thinking_agent_id ? ` · ${displayName(model.automatic_detail.thinking_agent_id)} 思考中…` : ' · 查看决策'}
+        <span className="green-dot"/> 🏛️ 议事投票{thinkingIds.length > 0 ? ` · ${thinkingIds.map(id => displayName(id)).join('、')} 思考中…` : ' · 查看决策'}{deliberation.frozen ? '（时间冻结）' : ''}
       </button>
       {councilOpen && <div className="council-modal">
         <div className="council-modal-head"><b>子智能体议事 · 对话制定规则</b><button onClick={() => setCouncilOpen(false)} aria-label="关闭">×</button></div>
@@ -118,11 +129,11 @@ export default function LiveDashboard({ initialSnapshot, initialSettings, onHome
             if (!d || d.last_channel !== 'governance') return null;
             return <div className="dialogue-bubble" key={agent.id}><span className="dialogue-name" style={{ color: roleColors[agent.personality ?? ''] ?? '#677887' }}>{displayName(agent.id)}</span>（{roleLabels[agent.personality as keyof typeof roleLabels] ?? ''}）：{d.last_action ?? '表态'}{d.last_source === 'llm' ? ' ✨' : ''}</div>;
           })}
-          {model?.automatic_detail?.thinking_agent_id && <div className="dialogue-thinking">💬 {displayName(model.automatic_detail.thinking_agent_id)} 正在思考…</div>}
+          {thinkingIds.length > 0 && <div className="dialogue-thinking">💬 {thinkingIds.map(id => displayName(id)).join('、')} 正在思考…</div>}
           <p className="dialogue-note">当前规则模式：{liveModes.find(m => m.value === s.quota_mode)?.label ?? s.quota_mode ?? '—'} · 居民通过上述对话形成配额决议。</p>
         </div>
       </div>}
     </div>}
-    {info && <div className="overlay" onClick={() => setInfo(false)}><div className="dialog" role="dialog" aria-modal="true" aria-label="联机说明" onClick={event => event.stopPropagation()}><h2>联机边界</h2><p>此处读取真实 schema 0.2 快照与事件。暂停、倍速、结束与新局都等待 HTTP 后端确认；断线保留最后确认现场并重连、重新采样，不切回独立演示，不因居民死亡在前端假暂停。</p><p>创建固定 full / 12 人 / 600 秒 / 默认生态；仅种子、治理模式、合计 12 人的性格配比、旱灾开关可调。原演示的其他参数不发送给后端。协商映射为 negotiated；reference_groups 与 predator 均为 false。</p><p>「手动决策」标签页允许你代替某位居民提交结构化议事动作（申请 / 接受 / 投票）。仅 full + RUNNING + negotiated + reference_groups=false 时可触发；其他模式仍可读取所选居民的真实局部观察。</p><p>「模型决策」标签页只读展示 /api/agent-integration 的状态与脱敏记录：每位居民的派发次数（每局≤20、冷却 5 模拟秒）、最近决策（通道/动作/来源/耗时）、「思考中」标记与按请求分组的决策流水。source=llm 才是真实模型输出，fallback 为规则回退。仅当已配置密钥并开启自动提交（SILICON_LLM_AUTO_SUBMIT=1）启动后端时才有数据；面板不会显示密钥或提示词全文，也不会发起任何调用。</p><p>地图直接显示 [x,y]，没有插值、目标坐标推算或本地模拟；未提供的字段明确标出。导出由后端提供原始记录与回放数据。返回入口不会影响后端运行。</p><button onClick={() => setInfo(false)}>关闭</button></div></div>}
+    {info && <div className="overlay" onClick={() => setInfo(false)}><div className="dialog" role="dialog" aria-modal="true" aria-label="联机说明" onClick={event => event.stopPropagation()}><h2>联机边界</h2><p>此处读取真实 schema 0.2 快照与事件。暂停、倍速、结束与新局都等待 HTTP 后端确认；断线保留最后确认现场并重连、重新采样，不切回独立演示，不因居民死亡在前端假暂停。</p><p>创建固定 full / 12 人 / 600 秒 / 默认生态；仅种子、治理模式、合计 12 人的性格配比、旱灾开关可调。原演示的其他参数不发送给后端。协商映射为 negotiated；reference_groups 与 predator 均为 false。</p><p>「手动决策」标签页允许你代替某位居民提交结构化议事动作（申请 / 接受 / 投票）。仅 full + RUNNING + negotiated + reference_groups=false 时可触发；其他模式仍可读取所选居民的真实局部观察。</p><p>「模型决策」标签页只读展示 /api/agent-integration 的状态与脱敏记录：12 路并发通道的 busy/max、当前同时在思考的居民徽章（可多人）、每智能体效应表（派发 / llm 占比 / fallback / 采用 / 拒绝 / 与兜底不同 / 最近动作·通道·耗时）、每位居民的派发次数（每局≤20、冷却 5 模拟秒）、最近决策与按请求分组的决策流水；被自动派发排除的居民标注「未启用思考」。source=llm 才是真实模型输出，fallback 为规则回退。仅当已配置密钥并开启自动提交（SILICON_LLM_AUTO_SUBMIT=1）启动后端时才有数据；每智能体效应接口不可用时会明确提示，面板不会显示密钥或提示词全文，也不会发起任何调用。</p><p>地图直接显示 [x,y]，没有插值、目标坐标推算或本地模拟；未提供的字段明确标出。导出由后端提供原始记录与回放数据。返回入口不会影响后端运行。</p><button onClick={() => setInfo(false)}>关闭</button></div></div>}
   </DashboardLayout>;
 }

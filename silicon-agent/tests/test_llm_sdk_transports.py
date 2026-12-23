@@ -75,10 +75,11 @@ def success_response(driver, *, text=OUTPUT, usage=True):
                           content=(sse + "data: [DONE]\n\n").encode())
 
 
-def make_provider(driver, handler):
+def make_provider(driver, handler, *, response_format=None):
+    extra = {} if response_format is None else {"response_format": response_format}
     return SDKProvider(LLMProfile(enabled=True, driver=driver, provider="controlled",
                                  model="test-model", env_key="CONTROLLED_KEY",
-                                 base_url="https://controlled.invalid"),
+                                 base_url="https://controlled.invalid", **extra),
                        transport=httpx.MockTransport(handler), environ={"CONTROLLED_KEY": "dummy-offline-key"})
 
 
@@ -94,7 +95,8 @@ def test_official_native_mapping_and_output_cap(driver):
             assert req.url.path.endswith("/chat/completions")
             assert body["max_completion_tokens"] == 300
             assert "max_tokens" not in body
-            assert body["response_format"] == {"type": "json_object"}
+            # Default "text" means the gateway-incompatible field is NOT sent.
+            assert "response_format" not in body
             assert body["stream"] is True
             assert "stream_options" not in body
             assert [m["role"] for m in body["messages"]] == ["system", "user"]
@@ -118,6 +120,29 @@ def test_official_native_mapping_and_output_cap(driver):
         assert result.usage_details.thoughts_tokens == 3 and result.usage_details.total_tokens == 32
     if driver == "anthropic":
         assert result.usage_details.cache_creation_input_tokens == 2
+
+
+@pytest.mark.parametrize("response_format,expected", [
+    ("text", None), ("json_object", {"type": "json_object"}),
+])
+def test_openai_response_format_is_opt_in(response_format, expected):
+    require_sdk("openai")
+    seen = []
+    def handler(req):
+        seen.append(json.loads(req.content))
+        return success_response("openai")
+    profile_format = None if response_format == "text" else response_format
+    result = asyncio.run(make_provider("openai", handler, response_format=profile_format)
+                         .generate(request()))
+    assert result.text == OUTPUT and len(seen) == 1
+    body = seen[0]
+    if expected is None:
+        assert "response_format" not in body
+    else:
+        assert body["response_format"] == expected
+    # The rest of the streamed request shape is unchanged either way.
+    assert body["stream"] is True and body["max_completion_tokens"] == 300
+    assert "stream_options" not in body
 
 
 @pytest.mark.parametrize("driver", DRIVERS)

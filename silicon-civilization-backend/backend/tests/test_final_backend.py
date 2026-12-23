@@ -147,3 +147,42 @@ class PolicyBridgeTest(unittest.IsolatedAsyncioTestCase):
             await bridge.close()
             run.cancel()
             await asyncio.gather(run, return_exceptions=True)
+
+    async def test_default_bridge_lets_many_residents_think_at_once(self):
+        # The shipped default must admit every resident concurrently; a 2-lane
+        # default would reject the majority with bridge_gate before any call.
+        clock = ManualTime()
+        service = SimulationService(clock, RunConfig(
+            quota_mode="negotiated", reference_groups=False, personalities=("fair",) * 12))
+        bridge = PolicyBridge(service)
+        self.assertGreaterEqual(bridge.concurrency, 12)
+        self.assertEqual(bridge.per_run, 240)
+        self.assertEqual(bridge.timeout, 15.0)
+        run = asyncio.create_task(service.run())
+        gate = asyncio.Event()
+        try:
+            state = service.snapshot
+            await service.submit(Command(state["run_id"], "start", 0, "start"))
+
+            async def blocked(view):
+                await gate.wait()
+                return None
+
+            tasks = []
+            for agent_id in ("a01", "a02", "a03"):
+                task = bridge.schedule(agent_id, blocked)
+                self.assertIsNotNone(task, f"{agent_id} must obtain a lane")
+                tasks.append(task)
+            self.assertGreaterEqual(len(bridge._tasks), 3)
+            keys = list(bridge._tasks)
+            self.assertEqual({key[0] for key in keys}, {state["run_id"]})
+            self.assertEqual(len({key[1] for key in keys}), len(keys))
+            self.assertEqual(len(set(tasks)), len(tasks))
+            gate.set()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            self.assertEqual([result.get("type") for result in results], ["adapter_no_action"] * 3)
+        finally:
+            gate.set()
+            await bridge.close()
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)

@@ -71,14 +71,16 @@ function AnimalShape({ id, kind, x, y, alive }: { id: string; kind: string; x: n
   );
 }
 
-export function WorldView({ snapshot, selected, onSelect, thinking = null }: { snapshot: BackendSnapshot; selected: string | null; onSelect: (id: string) => void; thinking?: string | null }) {
+export function WorldView({ snapshot, selected, onSelect, thinking = null }: { snapshot: BackendSnapshot; selected: string | null; onSelect: (id: string) => void; thinking?: string | string[] | null }) {
   const s = snapshot;
   if (!number(s.width) || !number(s.height) || s.width <= 0 || s.height <= 0) return <div className="backend-map-unavailable">后端未提供有效地图尺寸；不推测坐标范围。居民仍可从列表选择。</div>;
   const width = s.width; const height = s.height;
+  // The dispatcher runs several lanes at once, so more than one resident can be thinking.
+  const thinkingIds = new Set(Array.isArray(thinking) ? thinking : thinking ? [thinking] : []);
   const missing = s.agents.filter(agent => !position(agent.position)).length;
   function resident(agent: Resident) {
     if (!position(agent.position)) return null;
-    const isThinking = thinking === agent.id;
+    const isThinking = thinkingIds.has(agent.id);
     const label = actionText(agent);
     const dead = agent.alive === false;
     const hpFrac = number(agent.hp) ? Math.max(0, Math.min(1, agent.hp / 100)) : 1;

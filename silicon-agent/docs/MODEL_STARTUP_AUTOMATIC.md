@@ -32,11 +32,19 @@
 | `SILICON_LLM_AUTO_MAX_STEPS` | `3` | 每局最多派发策略决策次数（1–240）；一键脚本设 240 |
 | `SILICON_LLM_AUTO_POLL_SECONDS` | `0.5` | 每隔几秒查看一次局面（0.05–60 秒） |
 | `SILICON_LLM_AUTO_MAX_WALL_SECONDS` | `300` | 每局策略窗口（1–3600 秒）；一键脚本设 3600 覆盖整局 |
+| `SILICON_LLM_AUTO_CONCURRENCY` | `12` | 一轮议事里同时开的居民车道数（1–36）；12 人 = 12 条，全体同步思考 |
+| `SILICON_LLM_AUTO_COUNCIL_INTERVAL` | `30` | 议事间隔（模拟秒）：每过这么久全体存活居民同步思考一次（唯一自动调用 MML 的途径） |
+| `SILICON_LLM_AUTO_FALLBACK_STORM` | `5` | 连续多少次规则兜底就停止本局自动派发（0–100；`0` 关闭断路器） |
+| `SILICON_DELIBERATION_MODE` | `pause` | 议事窗口：有居民在思考时冻结模拟时间（`pause`），或恢复旧行为（`off`）。冻结时间不入账、不补跑 |
+| `SILICON_LLM_AUTO_EXCLUDE_AGENTS` | 空 | 逗号分隔的 `agent_id` 名单；名单里的居民不派发模型决策（只用代码策略），用于做「某位居民思考有没有作用」的消融对照 |
 
 注意：
 
 - 只设 `SILICON_LLM_CONFIG`，不会开自动提交；开自动提交必须设 `SILICON_LLM_AUTO_SUBMIT=1`，并且配置里要有对应的 profile。
 - 不管开关是开是关，只要写了这些变量就会检查格式；写错会导致启动失败并报出明确的错误。
+- **议事节奏 = 唯一自动调用途径**：每 `SILICON_LLM_AUTO_COUNCIL_INTERVAL` 模拟秒一轮，一轮里每位存活居民各一条决策（最多 `max_concurrency` 条同时开）；没有逐人连续自动派发。每局总派发仍以 240 为上限、每居民 20 次。
+- 12 条车道是「12 人同时进入议事」，真正打到网关的在飞请求数由 profile 的 `max_concurrency`（默认 6）分批发出；想 12 路直发就把它改成 12。
+- **默认开着的议事窗口**：思考时时钟不走。每 30 秒一轮 + 12 人同批后，整局从约 10 分钟变成 **约 13–15 分钟**；想更快就调小 `SILICON_LLM_AUTO_MAX_STEPS`，或设 `SILICON_DELIBERATION_MODE=off` 回到实时推进（代价是决策落地率下降）。
 
 ### 第 3 步：启动后端
 
@@ -98,7 +106,11 @@ OpenAI 这条路现在**必须支持流式（stream）**。网关不支持就会
 - `GET /api/agent-integration/model-records?run_id=…` 返回按请求分组的阶段流水（planned → model_completed → decision_applied/rejected 等），`source=llm` 的行才是真实模型输出。
 - 查询状态本身不会调用模型；但自动提交如果已开启，后台会自己运行、自己花钱。
 - 记录只保存用量和结果摘要，不保存完整提示词、完整回复或密钥。
-- 前端「真实后端观察」页有「**模型决策**」标签页，把以上字段做成实时面板：全局派发状态、每位居民的决策卡片（性格颜色、派发次数、冷却、最近动作、来源徽章、耗时）、「思考中」地图脉冲和决策流水时间线。
+- 前端「真实后端观察」页有「**模型决策**」标签页，把以上字段做成实时面板：全局派发状态、每位居民的决策卡片（性格颜色、派发次数、冷却、最近动作、来源徽章、耗时）、「思考中」地图脉冲和决策流水时间线；顶部新增「并发通道 busy/max」与同时在思考的居民徽章列表。
+- **并发通道字段**：`automatic_detail` 新增 `thinking_agent_ids`（当前在飞的全部居民）、`lanes_busy`、`max_lanes`、`excluded_agents`；旧的 `thinking_agent_id` 保留为「最近仍在飞的那位」，兼容老调用方。
+- **每智能体效应**：`GET /api/agent-integration/model-per-agent?run_id=…` 返回每位居民的派发/完成数、`source_counts{llm,fallback,code}`、`applied`/`rejected`/`discarded`、`diverged_from_fallback`（模型选择是否偏离代码兜底）、最近动作/通道/耗时，以及 `llm_share`、`applied_rate`。分母是 `completed`（三个 source 桶之和 == `completed`；`dispatches ≥ completed`，中途被取消的请求不进任何桶）。前端同一面板里有「每智能体效应」表格。
+- **做消融对照**：用 `SILICON_LLM_AUTO_EXCLUDE_AGENTS` 排除某位（或几位）居民，保持同种子同参数再跑一局，比较两局的存活人秒/基尼/事件，就能判断「这位居民的思考」到底改变了什么。注意线上模型结果不承诺逐位复现，消融也需要多种子配对。
+- **离线演示**：`silicon-agent/tools/mock_llm_server.py` 是一个本地 OpenAI 兼容流式桩（`--port 9999 --delay 3`），把网页模型设置的 `base_url` 指到 `http://127.0.0.1:9999/v1`、随便填个 Key 就能在不花钱的情况下看到多车道同时思考；它只回显身份字段并固定选第 N 个候选（`MOCK_LLM_CANDIDATE`），不是真实模型。
 
 ---
 

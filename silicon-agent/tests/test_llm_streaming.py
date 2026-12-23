@@ -60,23 +60,35 @@ class ControlledStream(httpx.AsyncByteStream):
         self.closed = True
 
 
-def provider(stream, seen):
+def provider(stream, seen, *, response_format="json_object"):
     def handler(req):
         seen.append(req)
         assert req.url.host == "controlled.invalid"
         body = json.loads(req.content)
         assert body["stream"] is True and "stream_options" not in body
         assert body["max_completion_tokens"] == 300
-        assert body["response_format"] == {"type": "json_object"}
+        if response_format == "json_object":
+            assert body["response_format"] == {"type": "json_object"}
+        else:
+            assert "response_format" not in body
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream)
     return SDKProvider(LLMProfile(enabled=True, driver="openai", provider="controlled",
-        model="test-model", env_key="OFFLINE_ONLY_KEY", base_url="https://controlled.invalid"),
+        model="test-model", env_key="OFFLINE_ONLY_KEY", base_url="https://controlled.invalid",
+        response_format=response_format),
         transport=httpx.MockTransport(handler), environ={"OFFLINE_ONLY_KEY": "dummy-offline"})
 
 
-def run(chunks):
+def test_default_text_omits_response_format():
+    # "text" is the safe default: the request must NOT carry response_format.
+    result = run([chunk(choice({"role": "assistant", "content": ""})),
+                  chunk(choice({"content": OUTPUT})), chunk(choice(reason="stop"))],
+                 response_format="text")
+    assert result.text == OUTPUT
+
+
+def run(chunks, *, response_format="json_object"):
     stream, seen = ControlledStream([encode(chunks)]), []
-    result = asyncio.run(provider(stream, seen).generate(request()))
+    result = asyncio.run(provider(stream, seen, response_format=response_format).generate(request()))
     assert stream.closed and len(seen) == 1
     return result
 

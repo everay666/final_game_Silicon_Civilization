@@ -51,12 +51,71 @@ class SimulationService:
         self._version = 0
         self._seq = 0
         self.snapshot: dict = {}
+        # Deliberation window: an optional external hint (the model integration)
+        # freezes tick advancement while residents are thinking, and the frozen
+        # wall time is reported instead of silently disappearing.
+        self._pace_source = None
+        self._deliberation_frozen = False
+        self._deliberation_since = None
+        self._deliberation_ns = 0
+        self._deliberation_stalls = 0
         self._publish()
+
+    def set_pace_source(self, source) -> None:
+        """Install a zero-argument hint; True means "freeze simulation time"."""
+        self._pace_source = source
+
+    def _close_stall(self) -> bool:
+        if self._deliberation_since is None:
+            return False
+        now = self._now_ns()
+        self._deliberation_ns += max(0, now - self._deliberation_since)
+        self._deliberation_since = None
+        self._deliberation_stalls += 1
+        return True
+
+    def _deliberation_state(self) -> dict:
+        stalled = self._deliberation_ns
+        if self._deliberation_since is not None:
+            stalled += max(0, self._now_ns() - self._deliberation_since)
+        return {"enabled": self._pace_source is not None,
+                "frozen": self._deliberation_frozen,
+                "stalls": self._deliberation_stalls,
+                "stalled_wall_seconds": round(stalled / 1e9, 3)}
+
+    def _sync_deliberation(self) -> bool:
+        """Apply the current hint to the clock; only a RUNNING run moves anyway."""
+        source = self._pace_source
+        requested = False
+        if source is not None:
+            try:
+                requested = bool(source())
+            except Exception:
+                requested = False  # A broken hint must never stall the clock.
+        changed = False
+        if requested != self._deliberation_frozen:
+            self._deliberation_frozen = requested
+            self._runner.set_deliberation(requested)
+            changed = True
+        if self._deliberation_frozen:
+            if self._deliberation_since is None and source is not None:
+                self._deliberation_since = self._now_ns()
+                changed = True
+        else:
+            changed = self._close_stall() or changed
+        return changed
+
+    def _reset_deliberation(self) -> None:
+        self._deliberation_frozen = False
+        self._deliberation_since = None
+        self._deliberation_ns = 0
+        self._deliberation_stalls = 0
 
     def _publish(self, state=None, *, record=False) -> None:
         self._seq += 1
         self.snapshot = dict(state or self._runner.snapshot(), seq=self._seq,
                              control_version=self._version)
+        self.snapshot["deliberation"] = self._deliberation_state()
         run_id = self.snapshot["run_id"]
         if run_id not in self._records:
             self._records[run_id] = Record(self._runner.config)
@@ -203,6 +262,7 @@ class SimulationService:
                 self._runner.reset()
             elif command.action == "load":
                 self._runner = ActiveRunner(command.payload, self._now_ns)
+                self._reset_deliberation()
             elif command.action == "decision":
                 self._check_decision_guard(command)
                 decision_result = self._runner.decision(**command.payload)
@@ -256,8 +316,14 @@ class SimulationService:
                     result.set_result(self._apply(command))
                 except ControlError as exc:
                     result.set_exception(exc)
+            pace_changed = False
             if self.snapshot["status"] == "RUNNING":
+                pace_changed = self._sync_deliberation()
                 self._drain_decisions()
+            else:
+                # A user pause ends the measured window; the freeze itself stays
+                # latched so resuming cannot run ahead of a pending decision.
+                pace_changed = self._close_stall()
             previous = self.snapshot
             events = self._runner.pump()
             if events:
@@ -266,7 +332,8 @@ class SimulationService:
             status_changed = current["status"] != previous["status"]
             if status_changed:
                 self._version += 1
-            if status_changed or any(current[field] != previous[field] for field in ("tick_id", "backlog_steps")):
+            if (status_changed or pace_changed
+                    or any(current[field] != previous[field] for field in ("tick_id", "backlog_steps"))):
                 self._publish(current, record=status_changed)
             await asyncio.sleep(0.01)
 

@@ -114,6 +114,59 @@ npm.cmd run dev
 - 模型可能超时、失败或返回无效动作；系统有规则回退与预算限制。不同供应商、模型版本和采样设置会影响结果，**在线模型结果不承诺逐位复现**。
 - 自动提交只在后端以 `SILICON_LLM_AUTO_SUBMIT=1` 启动并存在有效配置时进行；不想产生费用请用 `-NoAutoSubmit`。
 
+### 议事节奏与每智能体效应（可选实验能力）
+
+- **议事（council）节奏**：每 `SILICON_LLM_AUTO_COUNCIL_INTERVAL`（默认 **30 模拟秒**）**全体存活居民同步思考一次**，这是自动调用 MML 的**唯一**途径——没有逐人连续自动派发。`SILICON_LLM_AUTO_CONCURRENCY`（默认 12，范围 1–36）就是一轮议事里同时开的车道数（12 人 = 12 条）。
+- **上游并发仍可节流**：12 条车道意味着 12 人同时进入议事，但真正打到网关的在飞请求数由 `llm.local.toml` 的 `max_concurrency`（默认 6）分批发出，避免对窄网关一次打 12 个。想 12 路直发就把它改成 12。
+- **预算**：每局派发上限 240（= 20 轮 × 12 人）、每居民 20 次；一轮议事各一条、互不插队。策略窗口 3600 秒。
+- **断路器**：连续 5 次规则兜底就停自动派发（省额度）；`SILICON_LLM_AUTO_FALLBACK_STORM=0` 关闭。
+- **看每人的作用**：前端「模型决策」页显示「并发通道 busy/max」与「每智能体效应」表（派发、llm/fallback 占比、采用、拒绝、与代码兜底不同、最近动作/通道/耗时）；原始数据 `GET /api/agent-integration/model-per-agent?run_id=…`（分母是 `completed`）。
+- **模型现在真的能看见稀缺**：决策上下文包含 `quota_mode`、可见资源节点（`amount/capacity/regen_rate`）、动物与掉落物，不再是只有自身数值；提示词描述真实存在的动作与它们的代价（采集 / 进食 / 移动 / 防御 / 休息 / 求助 / 给予 / 提案 / 投票 / 申请 / 加入 / 退出 / 驱逐，以及冲突动作与易货契约，见下文）。
+- **合法性复验不再整单丢弃**：过去「菜单指纹变了」就把整条模型决策丢掉（上一局 40 条真实决策丢了 12 条），现在只要选中的动作在新菜单里仍合法就放行，只有它确实不再合法才丢弃（`candidate_changed`）；指纹漂移会记一条 `topic_drift` 证据行，不再计入丢弃。
+- **消融对照**：`SILICON_LLM_AUTO_EXCLUDE_AGENTS=a05,a07` 让名单里的居民只用代码策略；同种子同参数各跑一局，比较存活人秒/基尼/事件，才能说某位居民的思考「起了什么作用」。线上模型不承诺逐位复现，消融也要多种子配对。
+- **不花钱先看效果**：`python -m tools.mock_llm_server --port 9999 --delay 3`（在 `silicon-agent` 目录用后端 venv 运行）是本地 OpenAI 兼容流式桩；把网页模型设置的 `base_url` 指到 `http://127.0.0.1:9999/v1`、Key 随便填，就能看到整轮议事同时思考。它只回显身份字段并固定选第 N 个候选（`MOCK_LLM_CANDIDATE`），不是真实模型。
+
+### 议事窗口（居民思考时冻结模拟时间）
+
+- **语义**：只要还有一条决策在飞，权威时钟就不推进（`status` 仍是 `RUNNING`，不是 `PAUSED`）；最后一条落地后立刻从原处继续。冻结的墙上时间**不入账、不补跑**，恢复时不会暴冲。
+- **为什么需要它**：真实网关一条决策 3.7–8.0 秒（中位 4.6 秒），而世界按 20 tick/秒 前进。改动前（连续派发）实测 11 条真决策里有 7 条（64%）在落地时被判 `candidate_changed` 丢掉——模型想对了也没用，目标早走开了。
+- **议事 + 冻结的实测（同一网关、真实 Key）**：68 条决策 **63 条落地、0 条丢弃**；`llm_share` 从 75% 升到 ~97%，回退 3 条。
+- **代价（必须知道）**：思考期间时钟不走。连续派发下整局约 6 倍时长；改成每 30 秒一轮议事 + 12 人同批后，每轮只冻结约一轮决策的时长（6 并发 ≈ 9–10 秒），整局从 10 分钟变成 **约 13–15 分钟**，落地质量不变。想更快就调小 `SILICON_LLM_AUTO_MAX_STEPS`。
+- **开关**：`SILICON_DELIBERATION_MODE=pause`（默认，`start-all` 已写入）/ `off`（恢复实时推进，便于和旧结果对照）。`off` 时行为与之前完全一致。
+- **可观测**：快照与导出里多出 `deliberation = {enabled, frozen, stalls, stalled_wall_seconds}`；界面左下角时间卡下方显示“议事中 · 模拟时间冻结”，议事浮标也会标注“（时间冻结）”。
+- **边界**：不接管用户 `PAUSED`（用户暂停仍优先、仍生效）；失效或抛错的 hint 不会卡住时钟（`backend/tests/test_deliberation_window.py` 覆盖）；`FINISHED` 会自动清除冻结标记。
+
+### 规则主权（模型可以真正改动规则）
+
+- **可修规则注册表**：联盟除了配额，还能投票改四类规则（`Alliance.rules`）：`food_quota` / `water_quota`（配额，落库到 `alliance.quotas`）、`meeting_period`（议事周期 30/60/120 模拟秒）、`vote_rule`（`majority` 简单多数 / `two_thirds` 三分之二）。
+- **模型才有的主动权**：`meeting_period` 与 `vote_rule` 的提案只由 **LLM** 提出（`kind="rule"`，payload 只含 `rule`/`value`，无易变字段）；代码兜底策略从不主动改这两条，所以「改规则」这个杠杆属于模型。
+- **真的生效**：`meeting_period` 直接决定下次开会的间隔；`vote_rule=two_thirds` 让 2/3 票不再够（3 人中 2 票被否，需全票）；配额类规则通过 `_rule_change` 同步写 `quotas` 并发 `alliance_quota_changed` 与 `alliance_rule_changed` 两类事件。
+- **可观测与可回放**：快照/观察里联盟带 `rules`，提案带 `rule`/`value`，事件流带 `alliance_rule_changed`；改规过程像配额一样进入事件与回放记录。
+- **测试**：后端 `test_governance.py` 新增 4 项规则用例（改规生效、配额同义词、非法值拒绝、三分之二门槛）；agent `test_week4_policy.py` 校验模型菜单里多出规则提案。
+
+### 冲突动作（补全引擎已有的四种动作）
+
+- 引擎一直支持 `ROB` / `ATTACK` / `HUNT` / `PICKUP`，但居民契约里没有对应 payload，模型永远拿不到这些候选。现已补进 `PhysicalPayload` 并接入菜单。
+- 候选按「有理由的目标」生成：`HUNT` 对 1.5 米内动物、`PICKUP` 对 1.5 米内掉落物**无条件**；`ROB` / `ATTACK` 只对「近期伤害过我 / 驱逐提案目标 / 我资源见底且对方在联盟外」的人生成。
+- 引擎参数：`ROB` 抢 ≤3 单位（60% 成功率、对方受伤）、`ATTACK` 造成 20 伤（对方防御时 10）、`HUNT` 造成 20 伤、`PICKUP` 拿 ≤4 单位。
+- 联盟内成员永不互为目标（联盟章程即和平条约）。
+
+### 结构化承诺（有约束力的易货）
+
+- 消息通道新增 `offer` / `accept` / `reject`：报价是引擎**原子结算**的契约，接受瞬间双向资源转移，任何一方都无法反悔；付不起则引擎拒绝并标 `offer_failed`。
+- 每方 ≤2 单位、有效期 60 秒、需 6 米内报价；`MessageView` 带 `offer` 字段（普通消息传输格式逐字节不变）。
+
+### 人格行为硬化
+
+- 四种人格的行为差异收敛到 `PERSONALITY_PROFILE`（`silicon-agent/src/silicon_agent/policies/personalities.py`）：`rob` / `attack` / `offer_margin` / `accept_margin` / `cooperate` 单一真源。
+- **暴力门控**：自私者只在真正短缺时抢；惩罚者只打有证据的违规者；慷慨者与公平者永远看不到 `ROB` / `ATTACK`。
+- **报价偏置**（按「生存秒」等价，非数量等价）：自私者只报净赚价（1.5 倍）、公平者等价、慷慨者可略亏；接受侧自私者只接受净赚、公平者只接受等价、惩罚者拒绝违规者报价。
+- **联盟合作**：自私者只在安全（HP≥70）且库存充足（食物水≥5）时申请结盟，惩罚者拒绝与违规者结盟，慷慨 / 公平者乐于合作。
+
+### 动物生态
+
+- 提示词（`strategy-choice-v5`）明确三件事：herbivore 会啃居民同样采集的植物（食物竞争者）；猎杀 herbivore 掉 6 食物、predator 掉 8 食物；只有 predator 会攻击居民，herbivore 无害。
+
 ## 7. 测试与验证
 
 ### 前端
@@ -143,6 +196,7 @@ cd silicon-civilization-backend
 .\.venv\Scripts\python.exe -B -m backend.app.experiment single --mode fixed --seed 42 --out runs\single
 .\.venv\Scripts\python.exe -B -m backend.app.experiment compare --modes none fixed threshold --seeds 10 --out runs\batch --plot
 .\.venv\Scripts\python.exe -B -m backend.app.experiment ledger --mode threshold --seed 42
+.\.venv\Scripts\python.exe -B tools\analyze_rules_baseline.py runs\rules   # 规则基线报告（4 档 × 10 配对种子）
 ```
 
 单场输出 `config.json` / `events.jsonl` / `metrics.json` / `summary.json`；批量另输出 `summary.csv`、`failure_summary.json`、`comparison.json`，`--plot` 生成图表（需要 matplotlib，未安装时跳过出图，CSV/JSON 不受影响）。正式对照必须固定地图、人口、角色配比与其他策略，只改变治理模式并使用配对种子；演示运行不要混入统计。
@@ -157,12 +211,15 @@ cd silicon-agent
 ..\silicon-civilization-backend\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -q
 ```
 
-### 当前实测状态（2026-12-19 前端复核；后端沿用 2026-12-16 记录）
+### 当前实测状态（2026-12-23 更新：冲突动作 / 易货 / 人格硬化 / 动物生态后）
 
-- 前端 `npm.cmd test`：**24/24 通过**；`npm.cmd run build` 与 Pages 构建 `npm.cmd run build:pages` 通过（2026-12-19 发布前复核）。
+- 前端 `npm.cmd test`：**31/31 通过**；`npm.cmd run build`（含 `tsc -b` 类型检查）通过。
+- `silicon-agent` 回归（`pytest -q`）：**877 通过 / 14 失败**；14 项均为改动前就存在的旧断言（`test_week2_policy.py` 13 项 + `test_week34_composition.py` 1 项，源于 `policies/survival.py` 的 wander 分支与旧期望不同步），与本次改动无关。新增用例（议事断路器、冲突动作、易货、人格门控、联盟合作、动物生态提示词）全部通过。
 - 后端综合验收 `backend.app.verify`：**7/10 项通过**；未通过项为「消息投递、隔离与限频」「无配额、固定与阈值的真实差异」「异步决策隔离、回放与导出记录」。
-- 后端 `unittest`：运行 59 项，当前 **4 项失败、1 项错误**；失败集中在旧参数假设（如固定 12 人性格数组）与最新行为（可见性、异步决策、配置校验）不同步。
+- 后端 `unittest`：运行 68 项，当前 **4 项失败、1 项错误**（均用 `git stash` 复验为既有问题，非本次引入）。新增的议事窗口、规则主权、联盟形成窗口与结构化承诺用例全部通过。
+- **真实 LLM 实测（`deepseek-v4-flash`，网关 `ailab.gbu.edu.cn`）**：每 30 模拟秒一轮、12 车道，21 条决策全落地、0 丢弃、0 回退；`failed_rounds=0`。联盟可从无到有成立（申请窗口 30→90 秒修复了「一个议事周期内永远来不及批准」的根因）；易货契约真实成交（引擎原子结算双向转移）。`gpt-*` 系通道在网关侧持续 400，当前可用模型为 `deepseek-v4-flash` / `deepseek-v4.1-flash` / `kimi-k2.6-se`。
 - 仓库里的 `silicon-civilization-backend\backend\验收报告.json` 是**历史运行记录**，不代表上述当前结果；重新运行上述命令可生成新报告。
+- **纯代码基线（无 LLM，4 档 × 10 配对种子）**：存活人秒 `none 7157.2 / fixed 7152.4 / threshold 7189.8 / negotiated 7152.4`（上限 7200）；`negotiated` 与 `fixed` 在 **10/10 个种子上全部指标完全相同**（修规 0 次、投票 0 次），`threshold` 是唯一真在改规则的档。同一批里 `quota_violations / robbery_attempts / shared_amount` 全为 0——**无 LLM 的纯代码策略下规则几乎没有可发挥的空间**。完整报告用 `tools\analyze_rules_baseline.py` 生成（`runs/` 为运行产物、不入库），按人格分层的补充视图用 `tools\analyze_personality.py` 生成。
 - 以上是已知未收尾问题，修复后请同步更新本节；不要把它们当作已经通过的声明。
 
 ## 8. 项目结构

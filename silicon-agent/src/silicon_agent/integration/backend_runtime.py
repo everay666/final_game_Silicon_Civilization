@@ -8,6 +8,7 @@ queue-and-resume semantics; eligibility checks never decide cancellation.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
@@ -48,10 +49,30 @@ class ModelSettingsBody(BaseModel):
     model: str | None = None
     base_url: str | None = None
     api_key: str | None = None
+    # Opt-in request shape: "text" is the gateway-safe default; "json_object" is
+    # only for providers that genuinely accept it (some streams answer 500/400).
+    response_format: Literal["text", "json_object"] | None = None
 
 
 def _error(code: str, message: str, status: int = 409) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+_SECRET_KEY_PARTS = ("api_key", "apikey", "secret", "password", "credential", "private_key")
+
+
+def _scrub_secrets(value: Any, depth: int = 0) -> Any:
+    """Belt-and-braces projection: read-only statistics must never carry credentials."""
+    if depth > 8:
+        return None
+    if isinstance(value, dict):
+        return {key: _scrub_secrets(item, depth + 1) for key, item in value.items()
+                if not (isinstance(key, str) and (
+                    key.lower().endswith("token")
+                    or any(part in key.lower() for part in _SECRET_KEY_PARTS)))}
+    if isinstance(value, (list, tuple)):
+        return [_scrub_secrets(item, depth + 1) for item in value]
+    return value
 
 
 @dataclass
@@ -246,7 +267,8 @@ class ManualRuntime:
 
 
 def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facade_factory=None,
-            automatic: AutomaticModelConfig | None = None, config_path: str | None = None) -> None:
+            automatic: AutomaticModelConfig | None = None, config_path: str | None = None,
+            deliberation: str = "pause") -> None:
     """Synchronously install once; enter AFTER the original lifespan's startup.
 
     Composition errors intentionally propagate. Shutdown only cancels/collects
@@ -267,6 +289,9 @@ def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facad
             app.state.agent_model_facade_factory = facade_factory
     if config_path is not None:
         app.state.agent_model_config_path = config_path
+    if deliberation not in ("pause", "off"):
+        raise ValueError("deliberation must be 'pause' or 'off'")
+    app.state.agent_model_deliberation = deliberation
     if getattr(app.state, "agent_integration_installed", False):
         return
     original = app.router.lifespan_context
@@ -292,14 +317,43 @@ def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facad
     async def model_records(request: Request, run_id: str | None = None, request_id: str | None = None):
         return request.app.state.agent_model_runtime.export(run_id, request_id)
 
+    @router.get("/model-per-agent")
+    async def model_per_agent(request: Request, run_id: str | None = None):
+        """Read-only per-agent effect table; never echoes credentials or prompts."""
+        state = request.app.state.service.snapshot
+        target = run_id or state["run_id"]
+        if target != state["run_id"]:
+            raise _error("run_not_found", "The requested run is not active", 404)
+        runtime = request.app.state.agent_model_runtime
+        per_agent = getattr(runtime, "per_agent_status", None)
+        if not callable(per_agent):
+            # Older installed runtimes simply do not own this projection yet.
+            raise _error("per_agent_status_unavailable",
+                         "The installed model runtime does not expose per-agent status", 503)
+        try:
+            accepts_run_id = "run_id" in inspect.signature(per_agent).parameters
+        except (TypeError, ValueError):
+            accepts_run_id = False
+        report = per_agent(target) if accepts_run_id else per_agent()
+        if not isinstance(report, dict):
+            raise _error("per_agent_status_unavailable",
+                         "Per-agent status must be a JSON object", 503)
+        return _scrub_secrets(report)
+
     @router.get("/model-settings")
     async def model_settings(request: Request):
         return request.app.state.agent_model_runtime.settings_status()
 
     @router.post("/model-settings")
     async def update_model_settings(body: ModelSettingsBody, request: Request):
+        updates = body.model_dump(exclude_none=True)
+        # Forward response_format only when explicitly chosen: an older
+        # apply_settings whitelist stays the final authority (it ignores keys it
+        # does not own), so a partial save never resets the persisted format.
+        if body.response_format is not None:
+            updates["response_format"] = body.response_format
         return request.app.state.agent_model_runtime.apply_settings(
-            body.model_dump(exclude_none=True),
+            updates,
             config_path=getattr(request.app.state, "agent_model_config_path", None))
 
     @asynccontextmanager
@@ -315,6 +369,14 @@ def install(app: Any, *, profiles: Mapping[str, LLMProfile] | None = None, facad
             application.state.agent_model_runtime = model_runtime
             runtime.start()
             model_runtime.start()
+            if getattr(application.state, "agent_model_deliberation", "pause") != "off":
+                # The authoritative clock waits while a resident is thinking, so a
+                # decision lands on the world it was made about. The freeze never
+                # banks simulated time, and a broken hint cannot stall the clock.
+                service = getattr(application.state, "service", None)
+                register = getattr(service, "set_pace_source", None)
+                if register is not None:
+                    register(model_runtime.deliberating)
             try:
                 yield state
             finally:

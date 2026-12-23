@@ -147,9 +147,16 @@ def body(h, actor=None, **values):
 
 
 async def result_pending(h):
-    pending = h.automatic._pending
-    assert pending is not None
-    return await asyncio.wait_for(asyncio.shield(pending), timeout=2)
+    """Await the (single, in single-lane tests) in-flight strategy lane."""
+    tasks = h.automatic.pending_tasks()
+    assert tasks
+    return await asyncio.wait_for(asyncio.shield(tasks[0]), timeout=2)
+
+
+def only_pending(h):
+    tasks = h.automatic.pending_tasks()
+    assert len(tasks) == 1, "this scenario is expected to own exactly one lane"
+    return tasks[0]
 
 
 def events(h):
@@ -163,6 +170,8 @@ def events(h):
     ("poll_interval_seconds", 0.049), ("poll_interval_seconds", 60.01),
     ("poll_interval_seconds", float("nan")), ("max_wall_seconds_per_run", 0.99),
     ("max_wall_seconds_per_run", 3600.01), ("max_wall_seconds_per_run", float("inf")),
+    ("max_concurrency", 0), ("max_concurrency", 37), ("max_concurrency", "12"),
+    ("max_concurrency", 12.0), ("excluded_agents", ["a01"]), ("excluded_agents", ("bad id",)),
     ("untrusted_extra", True),
 ])
 def test_automatic_config_is_strict_bounded_and_not_an_http_override(field, value):
@@ -175,6 +184,10 @@ def test_config_defaults_off_and_is_frozen():
     assert config.model_dump() == {
         "enabled": False, "profile": "default", "poll_interval_seconds": 0.5,
         "max_steps_per_run": 3, "max_wall_seconds_per_run": 300.0,
+        # Council cadence: one lane per resident so the whole roster deliberates
+        # in a single synchronized round every interval.
+        "max_concurrency": 12, "council_interval_sim_seconds": 30.0,
+        "excluded_agents": (), "fallback_storm_threshold": 5,
     }
     with pytest.raises(ValidationError):
         config.enabled = True
@@ -218,7 +231,7 @@ def test_non_running_lifecycle_never_dispatches_new_work(monkeypatch, phase):
             assert h.service.snapshot["status"] == phase
             assert not h.provider.calls and not h.runtime._cache
             assert h.bridge._issued == 0 and h.automatic.status()["dispatched_steps"] == 0
-            assert h.automatic._pending is None
+            assert not h.automatic.pending_tasks()
     asyncio.run(scenario())
 
 
@@ -330,7 +343,7 @@ def test_no_candidates_probe_does_not_allocate_preview_or_request_cache(monkeypa
             for _ in range(8):
                 await h.automatic._tick()
             status = h.automatic.status()
-            assert status["state"] == "waiting_candidates" and status["last_reason"] == "no_eligible_candidates"
+            assert status["state"] in ("waiting_candidates", "waiting_council")
             assert status["dispatched_steps"] == 0
             assert not h.provider.calls and not h.runtime._cache and not h.runtime.export()["stages"]
             assert h.runtime.budget.attempts_for(h.service.snapshot["run_id"]) == h.bridge._issued == 0
@@ -375,10 +388,10 @@ def test_pause_holds_one_result_and_resume_reuses_payload_with_original_deadline
             await h.control("pause")
             await h.automatic._tick()
             assert h.automatic.status()["state"] == "waiting_run"
-            assert h.provider.active == 1 and not h.automatic._pending.done()
+            assert h.provider.active == 1 and not only_pending(h).done()
             h.provider.release.set()
             await eventually(lambda: any(row["stage"] == "held_paused" for row in h.runtime.export()["stages"]))
-            assert not h.automatic._pending.done()
+            assert not only_pending(h).done()
             assert not any(event["kind"] == "decision_applied" for event in events(h))
             assert h.automatic.status()["dispatched_steps"] == len(h.provider.calls) == 1
             # Fixture-only paused-time advance; no food/life/engine dynamics.
@@ -412,8 +425,8 @@ def test_wall_limit_cancels_owned_billable_work_even_during_pause(monkeypatch, p
             await eventually(lambda: not h.runtime._owned_tasks and h.provider.active == 0)
             status = h.automatic.status()
             assert status["state"] == "stopped" and status["stop_reason"] == "wall_limit"
-            assert h.automatic._pending is None and h.provider.cancelled == 1
-            assert h.runtime.budget.active == 0 and len(h.provider.calls) == 1
+            assert not h.automatic.pending_tasks() and h.provider.cancelled == len(h.provider.calls)
+            assert h.runtime.budget.active == 0 and len(h.provider.calls) >= 1
             assert not any(event["kind"] == "decision_applied" for event in events(h))
             assert h.runtime.export()["records"][0]["accepted_at_sim_time"] is None
     asyncio.run(scenario())
@@ -434,9 +447,9 @@ def test_owned_work_cancelled_on_terminal_lifecycle_and_collected(monkeypatch, t
                 await h.control(transition)
                 await h.automatic._tick()
             await eventually(lambda: not h.runtime._owned_tasks and h.provider.active == 0)
-            assert h.automatic._pending is None and h.provider.cancelled == 1
+            assert not h.automatic.pending_tasks() and h.provider.cancelled == len(h.provider.calls) >= 1
             assert h.runtime.budget.active == 0 and not h.runtime._bridge_tasks
-            assert len(h.provider.calls) == h.runtime.budget.attempts_for(old_run) == 1
+            assert len(h.provider.calls) == h.runtime.budget.attempts_for(old_run)
             assert all(row["accepted_at_sim_time"] is None for row in h.runtime.export(old_run)["records"])
             assert not any(event["kind"] == "decision_applied" for event in events(h))
             assert h.automatic.status()["state"] == ("closed" if transition == "close" else
@@ -512,7 +525,7 @@ def test_shared_logical_topic_dedup_prevents_paid_polling_after_cooldown(monkeyp
             h.service._publish()
             for _ in range(5):
                 await h.automatic._tick()
-            assert h.automatic.status()["state"] == "waiting_candidates"
+            assert h.automatic.status()["state"] in ("waiting_candidates", "waiting_council")
             assert h.automatic.status()["dispatched_steps"] == 0
             assert len(h.provider.calls) == len(h.runtime._cache) == len(reserved)
             assert h.runtime.budget.attempts_for(h.service.snapshot["run_id"]) == len(reserved)
@@ -543,9 +556,47 @@ def test_fatal_provider_configuration_error_stops_further_dispatch(monkeypatch):
             await h.automatic._tick()
             assert result["source"] == "llm_fallback" and "authentication" in result["reasons"]
             assert h.automatic.status()["stop_reason"] == "model_configuration_error"
+            # Drain the lanes dispatched before the fatal reason was collected,
+            # then prove no further automatic request can be issued.
+            await eventually(lambda: not h.automatic.pending_tasks())
+            stopped_after = len(h.provider.calls)
+            assert stopped_after >= 1
             for _ in range(3):
                 await h.automatic._tick()
-            assert len(h.provider.calls) == 1
+            assert len(h.provider.calls) == stopped_after
+    asyncio.run(scenario())
+
+
+def test_council_breaker_counts_whole_failed_rounds_not_individual_fallbacks(monkeypatch):
+    async def scenario():
+        config = AutomaticModelConfig(enabled=True, max_steps_per_run=12, max_concurrency=12,
+                                      council_interval_sim_seconds=1.0, fallback_storm_threshold=2)
+        async with harness(monkeypatch, config=config) as h:
+            for actor in h.service._runner.world.agents:
+                if actor not in (h.a, h.b):
+                    h.service._runner.world.agents[actor].alive = False
+            for actor in (h.a, h.b):
+                h.service._runner.world.agents[actor].food = 0.5
+            # A whole round of rate_limit fallbacks is ONE failed round: it must
+            # not stop the dispatcher after the opening round (two residents both
+            # fell back = two individual fallbacks).
+            h.provider.error = ProviderFailure("rate_limit")
+            await h.control("start")
+            await h.automatic._tick()
+            await asyncio.gather(*h.automatic.pending_tasks())
+            await h.automatic._tick()
+            assert h.automatic.status()["failed_rounds"] == 1
+            assert h.automatic.status()["stop_reason"] is None
+            assert h.automatic.status()["state"] != "stopped"
+            # A second whole failed round trips threshold 2.
+            h.service._runner.world.tick_id += 20
+            h.service._publish()
+            await h.automatic._tick()
+            await asyncio.gather(*h.automatic.pending_tasks())
+            await h.automatic._tick()
+            assert h.automatic.status()["failed_rounds"] == 2
+            assert h.automatic.status()["stop_reason"] == "fallback_storm"
+            assert h.automatic.status()["state"] == "stopped"
     asyncio.run(scenario())
 
 
@@ -634,7 +685,8 @@ def test_cancellation_revokes_an_already_queued_service_decision_before_resume(m
     async def scenario():
         clock = [100.0]
         set_execution_clock(monkeypatch, clock)
-        config = AutomaticModelConfig(enabled=True, max_wall_seconds_per_run=1.0)
+        # One lane: this regression revokes ONE already-queued service decision.
+        config = AutomaticModelConfig(enabled=True, max_wall_seconds_per_run=1.0, max_concurrency=1)
         async with harness(monkeypatch, config=config) as h:
             await h.control("start")
             before = native_world_state(h)
@@ -658,7 +710,7 @@ def test_cancellation_revokes_an_already_queued_service_decision_before_resume(m
             assert callable(queued.decision_guard)
             assert any(event["kind"] == "decision_queued" and event["command_id"] == command_id
                        for event in events(h))
-            assert h.automatic._pending is not None and not h.automatic._pending.done()
+            assert h.automatic.pending_tasks() and not only_pending(h).done()
             assert native_world_state(h) == before
 
             if cancellation == "automatic_close":
@@ -684,7 +736,7 @@ def test_cancellation_revokes_an_already_queued_service_decision_before_resume(m
                 await h.automatic._tick()
                 assert h.automatic.status()["stop_reason"] == "wall_limit"
             await eventually(lambda: not h.runtime._owned_tasks)
-            assert h.automatic._pending is None
+            assert not h.automatic.pending_tasks()
             await h.control("resume")
             await eventually(lambda: not h.service._deferred)
 
@@ -702,7 +754,8 @@ def test_deadline_prevents_world_write_without_another_automatic_tick(monkeypatc
     async def scenario():
         clock = [100.0]
         set_execution_clock(monkeypatch, clock)
-        config = AutomaticModelConfig(enabled=True, max_wall_seconds_per_run=1.0, poll_interval_seconds=60.0)
+        config = AutomaticModelConfig(enabled=True, max_wall_seconds_per_run=1.0,
+                                      poll_interval_seconds=60.0, max_concurrency=1)
         async with harness(monkeypatch, config=config) as h:
             h.provider.release.clear()
             await h.control("start")
@@ -742,7 +795,8 @@ def test_dispatch_loop_clips_long_poll_to_remaining_wall_and_cancels_on_wakeup(m
     async def scenario():
         clock = [100.0]
         set_execution_clock(monkeypatch, clock)
-        config = AutomaticModelConfig(enabled=True, max_wall_seconds_per_run=1.0, poll_interval_seconds=60.0)
+        config = AutomaticModelConfig(enabled=True, max_wall_seconds_per_run=1.0,
+                                      poll_interval_seconds=60.0, max_concurrency=1)
         async with harness(monkeypatch, config=config) as h:
             h.provider.release.clear()
             await h.control("start")
@@ -772,7 +826,7 @@ def test_dispatch_loop_clips_long_poll_to_remaining_wall_and_cancels_on_wakeup(m
             await asyncio.wait_for(h.provider.entered.wait(), 1)
             assert 0.0 < delays[0] <= 1.0
             assert delays[0] == pytest.approx(1.0)
-            assert h.provider.active == 1 and not h.automatic._pending.done()
+            assert h.provider.active == 1 and not only_pending(h).done()
 
             # Wake the REAL dispatcher loop at its requested deadline; the test
             # never calls _tick to trigger the cancellation after dispatch.
@@ -781,7 +835,7 @@ def test_dispatch_loop_clips_long_poll_to_remaining_wall_and_cancels_on_wakeup(m
             await eventually(lambda: h.automatic.status()["stop_reason"] == "wall_limit")
             await eventually(lambda: h.provider.active == 0 and not h.runtime._owned_tasks)
             assert h.automatic.status()["state"] == "stopped"
-            assert h.automatic._pending is None and h.provider.cancelled == 1
+            assert not h.automatic.pending_tasks() and h.provider.cancelled == len(h.provider.calls)
             assert len(h.provider.calls) == 1 and h.runtime.budget.active == 0
             assert not any(event["kind"] == "decision_applied" for event in events(h))
             assert native_world_state(h) == before

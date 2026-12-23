@@ -59,8 +59,37 @@ class WaterPayload(ContractModel):
     violate_quota: Literal[False] = False
 
 
+# Conflict intents. The engine has always executed these four kinds (see
+# backend/app/engine/simulation.py SPEC): they were simply never offered to the
+# model. Amounts match the engine caps exactly so a chosen payload is never
+# rejected for shape alone; legality (range/stamina/cooldown) stays engine-owned.
+class AttackPayload(ContractModel):
+    type: Literal['ATTACK'] = 'ATTACK'
+    target_id: Identifier
+
+
+class RobPayload(ContractModel):
+    type: Literal['ROB'] = 'ROB'
+    target_id: Identifier
+    resource: Literal['food', 'water']
+    amount: Annotated[float, Field(strict=True, gt=0, le=3, allow_inf_nan=False)]
+
+
+class HuntPayload(ContractModel):
+    type: Literal['HUNT'] = 'HUNT'
+    target_id: Identifier
+
+
+class PickupPayload(ContractModel):
+    type: Literal['PICKUP'] = 'PICKUP'
+    target_id: Identifier
+    resource: Literal['food', 'water']
+    amount: Annotated[float, Field(strict=True, gt=0, le=4, allow_inf_nan=False)]
+
+
 PhysicalPayload = Annotated[
-    MovePayload | RestPayload | PhysicalIdlePayload | CancelPayload | HarvestPayload | WaterPayload,
+    MovePayload | RestPayload | PhysicalIdlePayload | CancelPayload | HarvestPayload | WaterPayload
+    | AttackPayload | RobPayload | HuntPayload | PickupPayload,
     Field(discriminator='type'),
 ]
 

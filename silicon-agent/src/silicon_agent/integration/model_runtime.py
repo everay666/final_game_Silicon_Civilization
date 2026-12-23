@@ -85,6 +85,9 @@ class ModelRuntime:
         self._strategy_builders: dict[tuple[str, str], StrategyMenuBuilder] = {}
         self._active: dict[str, asyncio.Task] = {}
         self._last_submission: dict[str, float] = {}
+        # Requests whose menu fingerprint drifted but whose chosen action stayed
+        # legal. One evidence row per request, never a discard reason.
+        self._topic_drift: set[str] = set()
         self._bridge_tasks: set[asyncio.Task] = set()
         self._owned_tasks: set[asyncio.Task] = set()
         self._observer = None
@@ -92,6 +95,10 @@ class ModelRuntime:
         self._closed = False
         self._failure = None
         self.records = ModelRecords()
+        # Sanitized per-agent effect aggregate: counts, sources, latency only.
+        # Never prompts, reply bodies, credentials or free-form text.
+        self._agent_stats: dict[str, dict] = {}
+        self._effect_seen: set[tuple[str, str]] = set()
         self.automatic_runtime = AutomaticModelRuntime(self, automatic or AutomaticModelConfig())
 
     def start(self):
@@ -114,6 +121,12 @@ class ModelRuntime:
         if body.run_id == self._run_id and self._active.get(body.agent_id) is task:
             self._active.pop(body.agent_id, None)
 
+    def _lane_reserved_by_other(self, body) -> bool:
+        """An automatic lane may own an agent before its step() starts running."""
+        lanes = getattr(self.automatic_runtime, "_pending_request", {})
+        request_id = lanes.get(body.agent_id)
+        return request_id is not None and request_id != body.request_id
+
     def _cancel(self):
         for entry in self._cache.values():
             entry.permit.revoked = True
@@ -134,6 +147,9 @@ class ModelRuntime:
             self._strategy_builders.clear()
             self._active.clear()
             self._last_submission.clear()
+            self._topic_drift.clear()
+            self._agent_stats.clear()
+            self._effect_seen.clear()
             # Retain sanitized per-run evidence for read-only export; resetting
             # the active request cache must not erase already-billable attempts.
             self._changed.set()
@@ -192,6 +208,10 @@ class ModelRuntime:
             return "run_has_ended"
         return None
 
+    def deliberating(self) -> bool:
+        """Pace hint for the deliberation window: a resident is mid-decision."""
+        return self.automatic_runtime.lanes_busy() > 0
+
     def status(self):
         state = self._refresh()
         reason = self._reason(state)
@@ -203,7 +223,109 @@ class ModelRuntime:
                 "request_cache": len(self._cache), "request_cache_limit": self.CACHE_LIMIT,
                 "shared_budget": self.budget is not None,
                 "budget_attempts": self.budget.attempts_for(state["run_id"]) if self.budget is not None else None,
+                "per_agent_effect": self.per_agent_status(),
                 "runtime_error": self._failure}
+
+    # -- per-agent effect aggregate -----------------------------------------
+    # Only counters/enums/identifiers are retained: no prompt, no reply text,
+    # no credential and no exception body ever reaches this projection.
+    @staticmethod
+    def _source_bucket(source) -> str:
+        if source == "llm":
+            return "llm"
+        if source in ("fallback", "llm_fallback"):
+            return "fallback"
+        return "code"
+
+    def _agent_row(self, agent_id: str) -> dict:
+        row = self._agent_stats.get(agent_id)
+        if row is None:
+            row = self._agent_stats[agent_id] = {
+                "dispatches": 0, "completed": 0,
+                "source_counts": {"llm": 0, "fallback": 0, "code": 0},
+                "applied": 0, "rejected": 0, "discarded": 0, "diverged_from_fallback": 0,
+                "last_source": None, "last_action": None, "last_channel": None,
+                "last_latency_ms": None, "last_sim_time": None}
+        return row
+
+    _EFFECT_STAGES = {"decision_applied": "applied", "decision_rejected": "rejected",
+                      "decision_discarded": "discarded", "discarded": "discarded",
+                      "step_cancelled": "discarded"}
+
+    def _stage_effect(self, body, stage: str) -> None:
+        category = self._EFFECT_STAGES.get(stage)
+        if category is None or body.run_id != self._run_id:
+            return
+        # One outcome per request: a guard discard plus a service rejection of
+        # the SAME withdrawn payload must not be counted twice.
+        key = (body.request_id, category)
+        if key in self._effect_seen:
+            return
+        self._effect_seen.add(key)
+        self._agent_row(body.agent_id)[category] += 1
+
+    @staticmethod
+    def _payload_action(payload) -> str | None:
+        if not isinstance(payload, dict):
+            return None
+        action = payload.get("action")
+        if not isinstance(action, str):
+            action = payload.get("type")  # physical/message intents use "type".
+        return action if isinstance(action, str) else None
+
+    def _finish_effect(self, body, row: dict, response, started: float) -> None:
+        if isinstance(response, dict):
+            source = response.get("source")
+            payload = response.get("payload")
+            bucket = self._source_bucket(source)
+            row["completed"] += 1
+            row["source_counts"][bucket] += 1
+            row["last_source"] = source if isinstance(source, str) else None
+            if bucket == "llm" and payload != response.get("fallback"):
+                row["diverged_from_fallback"] += 1
+            result = response.get("result")
+            if isinstance(result, dict) and result.get("type") == "decision_rejected":
+                # A bridge-level rejection never emits a stage; count it once and
+                # only when this request was not already locally discarded.
+                key = (body.request_id, "rejected")
+                if (key not in self._effect_seen
+                        and (body.request_id, "discarded") not in self._effect_seen):
+                    self._effect_seen.add(key)
+                    row["rejected"] += 1
+        row["last_latency_ms"] = int((monotonic() - started) * 1000)
+        state = self.service.snapshot
+        if state.get("run_id") == body.run_id and state.get("sim_time") is not None:
+            row["last_sim_time"] = float(state["sim_time"])
+
+    def per_agent_status(self, run_id: str | None = None):
+        """Read-only per-agent effect table (counts/enums only, never text)."""
+        state = self._refresh()
+        automatic = self.automatic_runtime
+        target = run_id or self._run_id or state.get("run_id")
+        # A lane reserves its agent the moment it is dispatched, which is one
+        # event-loop hop before the step itself starts. Show that lane at once.
+        for agent_id in automatic.thinking_agent_ids():
+            self._agent_row(agent_id)
+        agents = []
+        for agent_id, row in self._agent_stats.items():
+            completed = row["completed"]
+            agents.append({
+                "agent_id": agent_id,
+                "dispatches": row["dispatches"], "completed": completed,
+                "source_counts": dict(row["source_counts"]),
+                "applied": row["applied"], "rejected": row["rejected"],
+                "discarded": row["discarded"],
+                "diverged_from_fallback": row["diverged_from_fallback"],
+                "last_source": row["last_source"], "last_action": row["last_action"],
+                "last_channel": row["last_channel"], "last_latency_ms": row["last_latency_ms"],
+                "thinking": agent_id in self._active,
+                "last_sim_time": row["last_sim_time"],
+                "llm_share": (row["source_counts"]["llm"] / completed) if completed else 0.0,
+                "applied_rate": (row["applied"] / completed) if completed else 0.0,
+            })
+        return {"run_id": target,
+                "lanes": {"max": automatic.max_lanes(), "busy": automatic.lanes_busy()},
+                "agents": agents}
 
     def export(self, run_id=None, request_id=None):
         state = self._refresh()
@@ -218,13 +340,14 @@ class ModelRuntime:
             return {"profile": name, "configured": False, "enabled": False, "driver": None,
                     "provider": None, "model": None, "base_url": None, "has_key": False,
                     "ready": False, "reasons": ["missing_profile"],
+                    "response_format": None,
                     "automatic": self.automatic_runtime.config.enabled}
         facade = self.facades.get(name)
         environ = getattr(getattr(facade, "provider", None), "environ", None)
         ready = profile_status(profile, environ)
         return {"profile": name, "configured": True, "enabled": profile.enabled,
                 "driver": profile.driver, "provider": profile.provider, "model": profile.model,
-                "base_url": profile.base_url,
+                "base_url": profile.base_url, "response_format": profile.response_format,
                 "has_key": bool(profile.api_key or (environ and environ.get(profile.env_key))),
                 "ready": ready["ready"], "reasons": ready["reasons"],
                 "automatic": self.automatic_runtime.config.enabled}
@@ -236,7 +359,7 @@ class ModelRuntime:
         if current is None:
             raise _error("profile_not_configured", "No model profile is configured", 404)
         candidate = current.model_dump()
-        for field in ("driver", "provider", "model", "base_url"):
+        for field in ("driver", "provider", "model", "base_url", "response_format"):
             if field in updates and updates[field] is not None:
                 candidate[field] = updates[field]
         if updates.get("api_key"):
@@ -271,6 +394,7 @@ class ModelRuntime:
                 lines.append(f"api_key = {_toml_string(profile.api_key)}")
             if profile.base_url is not None:
                 lines.append(f"base_url = {_toml_string(profile.base_url)}")
+            lines.append(f"response_format = {_toml_string(profile.response_format)}")
             lines.append(f"max_concurrency = {profile.max_concurrency}")
             lines.append(f"max_requests_per_run = {profile.max_requests_per_run}")
             lines.append(f"max_output_tokens = {profile.max_output_tokens}")
@@ -320,12 +444,23 @@ class ModelRuntime:
             issues.add("issue-" + sha256(canonical.encode()).hexdigest()[:32])
         return tuple(sorted(issues))
 
-    @staticmethod
-    def _context(observation):
+    def _mode_for(self, body):
+        """Run's governance mode without side effects (None when the run moved)."""
+        state = self.service.snapshot
+        return state.get("quota_mode") if state.get("run_id") == body.run_id else None
+
+    def _context(self, observation, mode=None):
         own = observation.self_state.model_dump(mode="json")
         memory = own.pop("memory")
+        # Visible resource/animal/loot nodes are part of the authorized local
+        # observation; omitting them hid scarcity (and every drought shock) from
+        # the model, so its choices could not respond to the thing being studied.
         return {"tick_id": observation.tick_id, "sim_time": observation.sim_time,
+                "quota_mode": mode,
                 "self": own, "governance": observation.governance.model_dump(mode="json"),
+                "resources": [item.model_dump(mode="json") for item in observation.resources],
+                "animals": [item.model_dump(mode="json") for item in observation.animals],
+                "loot": [item.model_dump(mode="json") for item in observation.loot],
                 "agents": [item.model_dump(mode="json") for item in observation.agents],
                 "memory": memory,
                 "messages": [item.model_dump(mode="json") for item in observation.messages]}
@@ -445,8 +580,16 @@ class ModelRuntime:
             fresh_channels = ("governance",) * len(fresh_candidates)
             offered = tuple(zip(fresh_channels, fresh_candidates))
             stale = payload is not None and (channel, payload) not in offered
-        if stale or fresh_topic != topic:
-            return None, "candidate_or_topic_changed"
+        if stale:
+            # Legality, not the whole menu fingerprint, is what may veto a choice.
+            # The menu legitimately drifts between planning and execution (a peer
+            # command, physics, a new message), and discarding on that drift threw
+            # away real model decisions while the engine already re-validates the
+            # submitted payload against its own authoritative state.
+            return None, "candidate_changed"
+        if fresh_topic != topic and body.request_id not in self._topic_drift:
+            self._topic_drift.add(body.request_id)
+            self._stage(body, "topic_drift", topic_id=fresh_topic)
         if fresh_obs.sim_time < self._last_submission.get(body.agent_id, -float("inf")) + .5 - 1e-9:
             return None, "submission_cooldown"
         return fresh, None
@@ -455,6 +598,9 @@ class ModelRuntime:
         state = self.service.snapshot
         sim_time = state.get("sim_time") if state.get("run_id") == body.run_id else None
         self.records.stage(body, stage, sim_time=sim_time, **values)
+        # Single choke point for engine/applied/rejected/discarded accounting;
+        # a Service queue may invoke a deferred guard AFTER this step returned.
+        self._stage_effect(body, stage)
 
     def _sync_calls(self, body):
         facade = self.facades.get(body.profile)
@@ -491,7 +637,7 @@ class ModelRuntime:
             raise _error(reason, "Model steps require a running full scenario without reference groups")
         if len(self._cache) >= self.CACHE_LIMIT:
             raise _error("request_cache_full", "Request IDs are retained until run end; new requests rejected")
-        if body.agent_id in self._active:
+        if body.agent_id in self._active or self._lane_reserved_by_other(body):
             raise _error("agent_busy", "This agent already has a pending model request")
         if body.mode != "preview" and body.profile not in self.facades:
             raise _error("profile_not_configured", "Select a trusted startup profile", 404)
@@ -511,6 +657,21 @@ class ModelRuntime:
         return await self._result(task)
 
     async def _execute(self, body, plan, expires, permit, gate, strategy):
+        if body.run_id != self._run_id:
+            # A step finishing after a run switch must not touch the new run's table.
+            return await self._run_execution(body, plan, expires, permit, gate, strategy)
+        started = monotonic()
+        row = self._agent_row(body.agent_id)
+        row["dispatches"] += 1
+        response = None
+        try:
+            response = await self._run_execution(body, plan, expires, permit, gate, strategy)
+            return response
+        finally:
+            if body.run_id == self._run_id:
+                self._finish_effect(body, row, response, started)
+
+    async def _run_execution(self, body, plan, expires, permit, gate, strategy):
         if strategy:
             observation, builder, options, candidates, fallback, topic, channels, personality = plan
         else:
@@ -577,7 +738,8 @@ class ModelRuntime:
                                     else self._dedup_topics(observation, candidates))
                     result = await facade.decide(run_id=body.run_id, request_id=body.request_id,
                         agent_id=body.agent_id, sim_time=observation.sim_time, topic_id=topic,
-                        candidates=candidates, fallback=fallback, required=self._context(observation),
+                        candidates=candidates, fallback=fallback,
+                        required=self._context(observation, self._mode_for(body)),
                         dedup_topics=dedup_topics,
                         system_text=system_text,
                         prompt_version=STRATEGY_PROMPT_VERSION if strategy else None,
@@ -590,6 +752,15 @@ class ModelRuntime:
                     source = _value(result, "source", "fallback")
                     response.update(payload=payload, source=source, channel=channel,
                                     reasons=list(_value(result, "reasons", ()) or ()))
+                    # Record the model's INTENT here: a later local discard clears
+                    # response["payload"], yet the effect table still shows what
+                    # this resident tried to do (never the prompt/reply text).
+                    effect = self._agent_row(body.agent_id) if body.run_id == self._run_id else None
+                    if effect is not None:
+                        effect["last_source"] = source if isinstance(source, str) else None
+                        effect["last_action"] = self._payload_action(payload)
+                        effect["last_channel"] = channel if isinstance(channel, str) else None
+                        effect["last_sim_time"] = float(observation.sim_time)
                     self.records.add_calls(_value(result, "call_records", ()) or ())
                     self._sync_calls(body)
                     self._stage(body, "model_completed", source=source, topic_id=topic)

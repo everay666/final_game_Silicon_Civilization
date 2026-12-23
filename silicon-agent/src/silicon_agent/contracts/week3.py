@@ -30,7 +30,26 @@ class HelpPayload(ContractModel):
     text: Literal['SC3_HELP:food', 'SC3_HELP:water']
 
 
-Week3Payload = MovePayload | CancelPayload | RestPayload | DefendPayload | GivePayload | HelpPayload
+class OfferPayload(ContractModel):
+    """A binding barter offer; the engine settles it atomically on acceptance."""
+
+    kind: Literal['offer'] = 'offer'
+    target_id: Identifier
+    give_resource: Resource
+    give_amount: Annotated[float, Field(strict=True, gt=0, le=2, allow_inf_nan=False)]
+    want_resource: Resource
+    want_amount: Annotated[float, Field(strict=True, gt=0, le=2, allow_inf_nan=False)]
+
+
+class DealResponsePayload(ContractModel):
+    """Answer someone else's offer: settle it now, or decline it."""
+
+    kind: Literal['accept', 'reject']
+    offer_id: Identifier
+
+
+Week3Payload = (MovePayload | CancelPayload | RestPayload | DefendPayload | GivePayload
+                | HelpPayload | OfferPayload | DealResponsePayload)
 
 
 class Week3Intent(ContractModel):

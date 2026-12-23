@@ -98,10 +98,10 @@ class GovernanceTest(unittest.TestCase):
         self.assertIsNone(w.g.membership('a'))
         w.agents['b'].position = (4, 0)
         w.at(0.5)
-        self.assertEqual(w.events[-1]['kind'], 'governance_action_failed')
-        w.agents['b'].position = (3, 0)
-        w.send('a', 'join', application_id=app)
-        w.at(1)
+        # Formation proximity is enforced when the application is FILED; the final
+        # join is not re-gated on distance, otherwise an approved pair fails the
+        # moment either side walks off to forage.
+        self.assertEqual(w.events[-1]['kind'], 'alliance_created')
         self.assertEqual(w.g.snapshot()[0]['members'], ['a', 'b'])
 
     def test_concurrent_confirmations_single_membership_and_leave_dissolves(self):
@@ -129,7 +129,9 @@ class GovernanceTest(unittest.TestCase):
     def test_application_deadline_and_admission_cap(self):
         w = World('fixed')
         old = w.send('a', 'apply', target_id='b')['application_id']
-        w.at(30)
+        # The formation window is three council periods (90 s): a 30 s window was
+        # exactly one period and expired before the recipient could ever accept.
+        w.at(90)
         with self.assertRaises(ValueError):
             w.send('b', 'accept', application_id=old)
         alliance = w.create()
@@ -232,6 +234,69 @@ class GovernanceTest(unittest.TestCase):
         w.begin_meeting()
         self.assertEqual(w.g.snapshot()[0]['quotas'], {'food': 6, 'water': 2})
         self.assertEqual([e['source'] for e in w.events if e['kind'] == 'alliance_quota_changed'], ['threshold', 'threshold'])
+
+    def test_rule_amendment_updates_rules_and_emits_an_event(self):
+        w = World('negotiated')
+        w.create()
+        self.assertEqual(w.g.snapshot()[0]['rules']['meeting_period'], 60)
+        w.send('a', 'propose', kind='rule', rule='meeting_period', value=30)
+        prop = w.begin_meeting()
+        for voter in prop['eligible']:
+            w.send(voter, 'vote', proposal_id=prop['id'], vote='yes')
+        w.at(prop['deadline'])
+        self.assertEqual(w.g.snapshot()[0]['rules']['meeting_period'], 30)
+        changed = [e for e in w.events if e['kind'] == 'alliance_rule_changed']
+        self.assertEqual((changed[-1]['rule'], changed[-1]['new_value']), ('meeting_period', 30))
+
+    def test_rule_quota_synonym_moves_the_authoritative_quota(self):
+        w = World('negotiated')
+        w.create()
+        w.send('a', 'propose', kind='rule', rule='water_quota', value=8)
+        prop = w.begin_meeting()
+        for voter in prop['eligible']:
+            w.send(voter, 'vote', proposal_id=prop['id'], vote='yes')
+        w.at(prop['deadline'])
+        self.assertEqual(w.g.snapshot()[0]['quotas']['water'], 8)
+        self.assertEqual(w.g.snapshot()[0]['rules']['water_quota'], 8)
+        self.assertTrue(any(e['kind'] == 'alliance_quota_changed' for e in w.events))
+
+    def test_rule_proposal_rejects_unknown_or_unchanged_values(self):
+        w = World('negotiated')
+        w.create()
+        with self.assertRaises(ValueError):
+            w.send('a', 'propose', kind='rule', rule='meeting_period', value=45)
+        with self.assertRaises(ValueError):
+            w.send('a', 'propose', kind='rule', rule='meeting_period', value=60)  # unchanged
+        with self.assertRaises(ValueError):
+            w.send('a', 'propose', kind='rule', rule='unknown_rule', value=1)
+
+    def test_two_thirds_rule_requires_a_supermajority(self):
+        w = World('negotiated')
+        w.create()
+        w.admit('c')
+        # First, change the vote rule itself (still under simple majority).
+        w.send('a', 'propose', kind='rule', rule='vote_rule', value='two_thirds')
+        prop = w.begin_meeting()
+        for voter in prop['eligible']:
+            w.send(voter, 'vote', proposal_id=prop['id'], vote='yes')
+        w.at(prop['deadline'])
+        self.assertEqual(w.g.snapshot()[0]['rules']['vote_rule'], 'two_thirds')
+        # Under two_thirds, 2 of 3 votes is no longer enough.
+        w.send('a', 'propose', kind='quota', resource='water', quota=2)
+        prop = w.begin_meeting()
+        for voter in ['a', 'b']:
+            w.send(voter, 'vote', proposal_id=prop['id'], vote='yes')
+        w.at(prop['deadline'])
+        self.assertEqual(w.g.snapshot()[0]['quotas']['water'], 4)  # unchanged
+        closed = [e for e in w.events if e['kind'] == 'governance_vote_closed'][-1]
+        self.assertEqual((closed['passed'], closed['reason']), (False, 'no_majority'))
+        # Unanimous 3 of 3 passes under two_thirds.
+        w.send('a', 'propose', kind='quota', resource='water', quota=2)
+        prop = w.begin_meeting()
+        for voter in ['a', 'b', 'c']:
+            w.send(voter, 'vote', proposal_id=prop['id'], vote='yes')
+        w.at(prop['deadline'])
+        self.assertEqual(w.g.snapshot()[0]['quotas']['water'], 2)
 
 
 if __name__ == '__main__':

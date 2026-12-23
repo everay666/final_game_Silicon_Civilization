@@ -20,7 +20,11 @@ _MODE_COLORS = {
 
 
 def _load_matplotlib():
-    import matplotlib
+    try:
+        import matplotlib
+    except ImportError:
+        # 可选依赖：未安装时整批实验照常完成，只跳过出图。
+        return None
     matplotlib.use("Agg")
     # 回退到常见中文字体，避免中文标题/图例显示为方框；缺字环境不影响数据。
     matplotlib.rcParams["font.sans-serif"] = [
@@ -32,8 +36,10 @@ def _load_matplotlib():
 
 
 def render_batch_plots(batch: BatchResult, figures_dir: str | Path) -> list[Path]:
-    """生成整套对照图，返回写出的图片路径列表。"""
+    """生成整套对照图，返回写出的图片路径列表；matplotlib 缺失时返回空表。"""
     plt = _load_matplotlib()
+    if plt is None:
+        return []
     out = Path(figures_dir)
     out.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []

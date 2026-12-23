@@ -4,7 +4,7 @@ These are requests, never authoritative membership, evidence, votes or quota eff
 """
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, JsonValue, TypeAdapter
 
 from .base import ContractModel, Identifier
 from .decisions import ApplyPayload, AcceptPayload, JoinPayload, VotePayload, Tick
@@ -29,6 +29,25 @@ class QuotaProposalPayload(ContractModel):
             raise ValueError('unsupported quota tier')
 
 
+RULE_CHOICES = {
+    'food_quota': (2, 4, 6),
+    'water_quota': (2, 4, 8),
+    'meeting_period': (30, 60, 120),
+    'vote_rule': ('majority', 'two_thirds'),
+}
+
+
+class RuleProposalPayload(ContractModel):
+    action: Literal['propose'] = 'propose'
+    kind: Literal['rule'] = 'rule'
+    rule: Literal['food_quota', 'water_quota', 'meeting_period', 'vote_rule']
+    value: JsonValue
+
+    def model_post_init(self, context):
+        if self.value not in RULE_CHOICES[self.rule]:
+            raise ValueError('unsupported rule value')
+
+
 class ExpelProposalPayload(ContractModel):
     action: Literal['propose'] = 'propose'
     kind: Literal['expel'] = 'expel'
@@ -36,7 +55,7 @@ class ExpelProposalPayload(ContractModel):
     evidence_id: Identifier
 
 
-ProposalPayload = Annotated[QuotaProposalPayload | ExpelProposalPayload,
+ProposalPayload = Annotated[QuotaProposalPayload | ExpelProposalPayload | RuleProposalPayload,
                             Field(discriminator='kind')]
 GovernancePayload = Annotated[
     ApplyPayload | AcceptPayload | JoinPayload | LeavePayload | VotePayload | ProposalPayload,

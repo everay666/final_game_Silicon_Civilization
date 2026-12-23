@@ -124,6 +124,27 @@ class Loot:
 
 
 @dataclass
+class Offer:
+    """A binding barter proposal. Settlement is atomic on acceptance."""
+
+    id: str
+    proposer: str
+    target: str
+    give_resource: str
+    give_amount: float
+    want_resource: str
+    want_amount: float
+    expires_at: float
+    status: str = "open"
+
+    def as_dict(self) -> dict:
+        return dict(offer_id=self.id, proposer_id=self.proposer, target_id=self.target,
+                    give_resource=self.give_resource, give_amount=self.give_amount,
+                    want_resource=self.want_resource, want_amount=self.want_amount,
+                    expires_at=self.expires_at, status=self.status)
+
+
+@dataclass
 class World:
     run_id: str
     seed: int
@@ -143,6 +164,11 @@ class World:
     ledger: dict[str, dict[str, float]] = field(default_factory=dict)
     message_ready: dict[str, int] = field(default_factory=dict)
     message_inboxes: dict[str, list[dict]] = field(default_factory=dict)
+    # Structured, binding offers: a proposal that is settled atomically the moment
+    # the counterpart accepts, so "I give you X for Y" is an enforced contract and
+    # not just chatter. Keyed by offer id.
+    offers: dict[str, "Offer"] = field(default_factory=dict)
+    _offer_seq: int = 0
     _pending: list[dict] = field(default_factory=list, repr=False)
     _event_seq: int = 0
     _loot_seq: int = 0
@@ -597,6 +623,9 @@ def _settle_actions(world):
     for lid, item in list(world.loot.items()):
         if item.food <= 0. and item.water <= 0.:
             del world.loot[lid]
+    if world.offers:
+        from .messages import expire_offers
+        expire_offers(world)
 
 
 def _settle_damage(world, damage):
@@ -770,6 +799,8 @@ def _fallback(world):
     for a in world.agents.values():
         if not a.alive or a.governance_until > world.tick_id:
             continue
+        if world.governance.awaiting(world, a.id):
+            continue  # hold position for an open formation handshake
         if a.action and (a.action.manual or a.action.kind not in ('REST', 'IDLE')):
             continue
         choices = []

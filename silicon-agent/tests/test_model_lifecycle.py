@@ -28,7 +28,13 @@ class ChoiceProvider:
         assert "snapshot" not in content["context"]
         assert all(set(agent) == {"id", "position", "health_band", "alliance_id"}
                    for agent in content["context"]["agents"])
-        assert "resources" not in content["context"]
+        # Scarcity must be visible: without the node views a model cannot tell a
+        # drought from abundance, and the run's governance mode was invisible too.
+        assert content["context"]["resources"]
+        assert set(content["context"]["resources"][0]) == {
+            "id", "kind", "position", "amount", "capacity", "regen_rate"}
+        assert "animals" in content["context"] and "loot" in content["context"]
+        assert content["context"]["quota_mode"] == "negotiated"
         return ProviderResult(json.dumps({key: content[key] for key in (
             "run_id", "request_id", "agent_id", "topic_id")} | {"candidate_index": 0}),
             input_tokens=27, output_tokens=13,

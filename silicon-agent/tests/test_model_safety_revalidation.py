@@ -75,8 +75,48 @@ def test_suggest_pause_holds_one_cached_response_then_revalidates():
             mutate('trust', service, world, actor, target)
             await control('resume')
             result = await asyncio.wait_for(pending, 2)
-            assert result['payload'] is None and 'candidate_or_topic_changed' in result['reasons']
+            assert result['payload'] is None and 'candidate_changed' in result['reasons']
             assert facade.calls == 1 and bridge._issued == 0
+        finally:
+            await close(runtime, bridge, worker, service)
+    asyncio.run(scenario())
+
+
+def test_topic_drift_keeps_a_still_legal_choice_instead_of_discarding_it():
+    """Menu fingerprints drift constantly; only lost legality may veto a choice."""
+    async def scenario():
+        service, bridge, runtime, worker, world, actor, target, control = await setup()
+        try:
+            original = runtime._strategy_plan
+            body_ = request(service, actor, mode='suggest')
+            observation, builder, options, candidates, fallback, topic, channels, _ = original(body_)
+            assert candidates
+
+            def drifted(body):
+                fresh = original(body)
+                return fresh[:5] + ('issue-drifted',) + fresh[6:]
+
+            def removed(body):
+                fresh = original(body)
+                empty = tuple(option for option in fresh[2] if option.payload != candidates[0])
+                return (fresh[0], fresh[1], empty, [], None,
+                        runtime._strategy_topic(empty), (), fresh[7])
+
+            runtime._strategy_plan = drifted
+            valid, reason = runtime._safe(body_, candidates[0], channels[0], topic, 10 ** 6,
+                                          runtime._strategy_reason, True)
+            assert reason is None and valid
+            assert any(row['stage'] == 'topic_drift' for row in runtime.export()['stages'])
+            # One evidence row per request, not one per revalidation.
+            runtime._safe(body_, candidates[0], channels[0], topic, 10 ** 6,
+                          runtime._strategy_reason, True)
+            assert sum(row['stage'] == 'topic_drift' for row in runtime.export()['stages']) == 1
+            # A payload the fresh menu no longer offers is still vetoed.
+            runtime._strategy_plan = removed
+            runtime._topic_drift.discard(body_.request_id)
+            valid, reason = runtime._safe(body_, candidates[0], channels[0], topic, 10 ** 6,
+                                          runtime._strategy_reason, True)
+            assert valid is None and reason == 'candidate_changed'
         finally:
             await close(runtime, bridge, worker, service)
     asyncio.run(scenario())

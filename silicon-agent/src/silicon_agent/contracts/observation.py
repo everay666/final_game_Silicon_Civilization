@@ -1,6 +1,6 @@
 """Typed backend-local wire. Authorization/LOS belong to the backend, not this model."""
 from typing import Annotated, Literal
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, model_serializer
 from .base import ContractModel, Identifier, NonNegativeFinite, FiniteCoordinate
 from .enums import ActionState, Personality
 
@@ -75,6 +75,8 @@ class ProposalView(ContractModel):
     target_id: Identifier | None
     resource: str | None
     quota: Count | None
+    rule: str | None = None
+    value: JsonValue | None = None
     eligible: tuple[Identifier, ...]
     votes_cast: Count
 
@@ -89,6 +91,7 @@ class AllianceView(ContractModel):
     no_attack: StrictBool
     no_rob: StrictBool
     remaining_quota: dict[str, NonNegativeFinite]
+    rules: dict[str, JsonValue] = {}
 
 
 class EvidenceView(ContractModel):
@@ -106,12 +109,35 @@ class GovernanceView(ContractModel):
     cooldown_until: NonNegativeFinite
 
 
+class OfferView(ContractModel):
+    """A binding barter offer as seen by one of its two parties."""
+
+    offer_id: Identifier
+    proposer_id: Identifier
+    target_id: Identifier
+    give_resource: Literal['food', 'water']
+    give_amount: NonNegativeFinite
+    want_resource: Literal['food', 'water']
+    want_amount: NonNegativeFinite
+    expires_at: NonNegativeFinite
+    status: str = 'open'
+
+
 class MessageView(ContractModel):
     event_id: Identifier
     sender_id: Identifier
     scope: Literal['local', 'alliance']
     text: str
     sim_time: NonNegativeFinite
+    offer: OfferView | None = None
+
+    @model_serializer(mode='wrap')
+    def _omit_absent_offer(self, handler):
+        """Keep the wire byte-identical for plain messages (no 'offer': null)."""
+        data = handler(self)
+        if isinstance(data, dict) and data.get('offer') is None:
+            data.pop('offer', None)
+        return data
 
 
 class AgentObservation(ContractModel):

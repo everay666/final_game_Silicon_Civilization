@@ -187,8 +187,13 @@ def test_quota_only_negotiated_and_model_unknown_ratio_menu(source_data, governa
     policy = GovernancePolicy(mode=mode)
     observation = view(source_data, time=50.)
     assert proposals(policy, observation) == []
-    expected = ([dict(action='propose', kind='quota', resource=r, quota=q)
-                 for r, values in [('water', (2, 8)), ('food', (2, 6))] for q in values]
+    # The code fallback never proposes non-quota rules; the model menu adds every
+    # legal meeting-cadence and vote-threshold amendment on top of the quotas.
+    expected = (([dict(action='propose', kind='quota', resource=r, quota=q)
+                  for r, values in [('water', (2, 8)), ('food', (2, 6))] for q in values]
+                 + [dict(action='propose', kind='rule', rule='meeting_period', value=30),
+                    dict(action='propose', kind='rule', rule='meeting_period', value=120),
+                    dict(action='propose', kind='rule', rule='vote_rule', value='two_thirds')])
                 if mode == 'negotiated' else [])
     assert proposals(policy, observation, model=True) == expected
 

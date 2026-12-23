@@ -42,3 +42,35 @@
 .timeline-latency{color:#7d9aa6;font-size:10px}
 .timeline-json{margin-top:6px;background:#0d171d;border:1px solid #2c4451;border-radius:6px;padding:8px;font-size:10px;color:#a9c2cc;overflow-wrap:anywhere;white-space:pre-wrap}
 .decision-legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:10px;color:#7d9aa6;padding-bottom:8px}
+
+/* 12-lane concurrency + per-agent effect table (read-only observability). */
+.deliberation-banner{display:flex;align-items:center;gap:7px;margin-top:8px;padding:7px 10px;border-radius:7px;background:#2f2a15;border:1px solid #8a7842;color:#ffe6a8;font-size:11px;font-weight:600}
+.deliberation-banner small{display:block;margin-left:auto;color:#c9b579;font-weight:400;font-size:10px;white-space:nowrap}
+.deliberation-dot{width:7px;height:7px;border-radius:50%;background:#ffe6a8;box-shadow:0 0 8px #ffe6a8;animation:backend-deliberation-pulse 1.2s ease-in-out infinite}
+@keyframes backend-deliberation-pulse{0%,100%{opacity:.45}50%{opacity:1}}
+.decision-thinking{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.thinking-title{font-size:10px;color:#b9a46a;letter-spacing:.02em}
+.thinking-chip{display:inline-flex;align-items:center;gap:5px;background:#2f2a15;border:1px solid #8a7842;border-radius:12px;padding:2px 9px 2px 3px;font-size:11px;color:#ffe6a8;white-space:nowrap}
+.thinking-chip .agent-dot{width:16px;height:16px;font-size:9px}
+.thinking-chip i{font-style:normal;color:#c9b579;font-size:10px}
+.thinking-idle{color:#8fb0bd;font-size:11px}
+.source-unknown{background:#282433;border:1px solid #5b5470;color:#c3bcd6}
+.decision-effect-summary{font-size:10px;line-height:1.7;color:#9fbac6;background:#12242c;border:1px solid #2c4451;border-radius:6px;padding:6px 8px}
+.decision-effect-stale{color:#e0b98a}
+.effect-table{display:flex;flex-direction:column;gap:3px;overflow-x:auto;padding-bottom:2px}
+.effect-row{display:grid;grid-template-columns:132px 40px 66px 52px 42px 42px 60px minmax(150px,1fr);gap:6px;align-items:center;min-width:600px;width:100%;text-align:left;background:#162b33;border:1px solid #33505d;border-radius:6px;padding:5px 7px;color:#d5e4ec;font-size:11px;cursor:pointer}
+.effect-row:not(.head):hover{border-color:#4f7a8d}
+.effect-row.selected{border-color:#69bba6;background:#1d3a38}
+.effect-row.head{background:transparent;border-color:transparent;color:#8fb0bd;font-size:10px;padding:0 7px;cursor:default}
+.effect-who{display:flex;align-items:center;gap:5px;font-weight:600;min-width:0;overflow:hidden}
+.effect-who .agent-dot{width:18px;height:18px;font-size:9px}
+.effect-who .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.effect-num{text-align:right;font-variant-numeric:tabular-nums;color:#c3d7de}
+.effect-share{display:flex;flex-direction:column;gap:2px;font-variant-numeric:tabular-nums}
+.effect-share b{font-size:11px;color:#8fe6c3;font-weight:600}
+.effect-meter{display:block;height:3px;border-radius:2px;background:#25333a;overflow:hidden}
+.effect-meter i{display:block;height:100%;background:#56c6a9}
+.effect-cell-last{font-size:10px;color:#a9c2cc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.effect-tag{display:inline-block;border-radius:5px;padding:0 5px;font-size:9px;white-space:nowrap;background:#2a333a;border:1px solid #4a5863;color:#aebcc6}
+.effect-tag.excluded{background:#3a2f2f;border-color:#7d5a56;color:#e2b7ae}
+.effect-tag.thinking{background:#3a3320;border-color:#8a7842;color:#ffe6a8;animation:backend-think-pulse 1.2s ease-in-out infinite}

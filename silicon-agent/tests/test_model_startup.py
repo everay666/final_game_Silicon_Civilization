@@ -16,7 +16,9 @@ from silicon_agent.integration import startup
 ENV_NAMES = (
     "SILICON_LLM_CONFIG", "SILICON_LLM_AUTO_SUBMIT", "SILICON_LLM_AUTO_PROFILE",
     "SILICON_LLM_AUTO_MAX_STEPS", "SILICON_LLM_AUTO_POLL_SECONDS",
-    "SILICON_LLM_AUTO_MAX_WALL_SECONDS",
+    "SILICON_LLM_AUTO_MAX_WALL_SECONDS", "SILICON_LLM_AUTO_CONCURRENCY",
+    "SILICON_LLM_AUTO_EXCLUDE_AGENTS", "SILICON_LLM_AUTO_FALLBACK_STORM",
+    "SILICON_DELIBERATION_MODE", "SILICON_LLM_AUTO_COUNCIL_INTERVAL",
 )
 BACKEND = Path(__file__).resolve().parents[2] / "silicon-civilization-backend"
 
@@ -66,7 +68,23 @@ def test_default_off_never_discovers_any_configuration(installation, monkeypatch
     assert settings["automatic"].model_dump() == {
         "enabled": False, "profile": "default", "poll_interval_seconds": 0.5,
         "max_steps_per_run": 3, "max_wall_seconds_per_run": 300.0,
+        "max_concurrency": 12, "council_interval_sim_seconds": 30.0,
+        "excluded_agents": (), "fallback_storm_threshold": 5,
     }
+    # The deliberation window is on by default: no environment opt-in required.
+    assert installation[0][1]["deliberation"] == "pause"
+
+
+def test_deliberation_mode_is_validated_and_can_be_turned_off(tmp_path, installation):
+    path = profiles_file(tmp_path)
+    startup.configure_from_environment(FastAPI(), environ={
+        "SILICON_LLM_CONFIG": str(path), "SILICON_DELIBERATION_MODE": "off"})
+    assert installation[-1][1]["deliberation"] == "off"
+    with pytest.raises(startup.StartupConfigurationError) as caught:
+        startup.configure_from_environment(FastAPI(), environ={
+            "SILICON_LLM_CONFIG": str(path), "SILICON_DELIBERATION_MODE": "slow"})
+    assert "SILICON_DELIBERATION_MODE" in str(caught.value)
+    assert len(installation) == 1  # the rejected call installed nothing
 
 
 def test_profiles_alone_do_not_enable_automatic_submission(tmp_path, installation):
@@ -89,17 +107,44 @@ def test_explicit_auto_configuration_passes_typed_trusted_values(tmp_path, insta
     path = profiles_file(tmp_path, name="selected")
     env = {"SILICON_LLM_CONFIG": str(path), "SILICON_LLM_AUTO_SUBMIT": "1",
            "SILICON_LLM_AUTO_PROFILE": "selected", "SILICON_LLM_AUTO_MAX_STEPS": "7",
-           "SILICON_LLM_AUTO_POLL_SECONDS": "0.25", "SILICON_LLM_AUTO_MAX_WALL_SECONDS": "45"}
+           "SILICON_LLM_AUTO_POLL_SECONDS": "0.25", "SILICON_LLM_AUTO_MAX_WALL_SECONDS": "45",
+           "SILICON_LLM_AUTO_CONCURRENCY": "6", "SILICON_LLM_AUTO_COUNCIL_INTERVAL": "45",
+           "SILICON_LLM_AUTO_FALLBACK_STORM": "0",
+           "SILICON_LLM_AUTO_EXCLUDE_AGENTS": "a01,a02"}
     startup.configure_from_environment(FastAPI(), environ=env)
     settings = installation[-1][1]
     assert set(settings["profiles"]) == {"selected"}
     assert settings["automatic"].model_dump() == {
         "enabled": True, "profile": "selected", "poll_interval_seconds": 0.25,
         "max_steps_per_run": 7, "max_wall_seconds_per_run": 45.0,
+        "max_concurrency": 6, "council_interval_sim_seconds": 45.0,
+        "excluded_agents": ("a01", "a02"),
+        "fallback_storm_threshold": 0,
     }
     assert type(settings["automatic"].max_steps_per_run) is int
     assert type(settings["automatic"].poll_interval_seconds) is float
     assert env["SILICON_LLM_AUTO_SUBMIT"] == "1"  # No environment mutation.
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("", ()), ("   ", ()), ("a01", ("a01",)), ("a01,a02", ("a01", "a02")),
+    ("a01,a01,a02", ("a01", "a02")), (" a01 , a02 ", ("a01", "a02")),
+])
+def test_agent_exclusion_list_is_parsed_from_one_named_variable(value, expected, installation):
+    startup.configure_from_environment(FastAPI(), environ={"SILICON_LLM_AUTO_EXCLUDE_AGENTS": value})
+    automatic = installation[-1][1]["automatic"]
+    assert automatic.excluded_agents == expected
+    assert not automatic.enabled
+
+
+def test_agent_exclusion_list_errors_report_only_the_variable_name(installation):
+    for value in ("a01,", "a01,,a02", ",a01", "bad id", "a/b", "a01,自信"):
+        with pytest.raises(startup.StartupConfigurationError) as caught:
+            startup.configure_from_environment(
+                FastAPI(), environ={"SILICON_LLM_AUTO_EXCLUDE_AGENTS": value})
+        assert "SILICON_LLM_AUTO_EXCLUDE_AGENTS" in str(caught.value)
+        assert value not in str(caught.value)
+    assert not installation
 
 
 @pytest.mark.parametrize("name,value", [
@@ -115,6 +160,9 @@ def test_explicit_auto_configuration_passes_typed_trusted_values(tmp_path, insta
     ("SILICON_LLM_AUTO_MAX_WALL_SECONDS", "nan"), ("SILICON_LLM_AUTO_MAX_WALL_SECONDS", "-5"),
     ("SILICON_LLM_AUTO_PROFILE", ""), ("SILICON_LLM_AUTO_PROFILE", " default"),
     ("SILICON_LLM_AUTO_PROFILE", "bad\nprofile"), ("SILICON_LLM_AUTO_PROFILE", "bad/profile"),
+    ("SILICON_LLM_AUTO_CONCURRENCY", "0"), ("SILICON_LLM_AUTO_CONCURRENCY", "37"),
+    ("SILICON_LLM_AUTO_CONCURRENCY", "12.0"), ("SILICON_LLM_AUTO_CONCURRENCY", "-1"),
+    ("SILICON_LLM_AUTO_CONCURRENCY", " 12"),
     ("SILICON_LLM_CONFIG", ""), ("SILICON_LLM_CONFIG", "   "),
 ])
 def test_invalid_explicit_settings_fail_even_when_auto_is_off(name, value, installation):
@@ -132,6 +180,15 @@ def test_numeric_boundaries_are_inclusive(steps, poll, wall, installation):
     assert automatic.max_steps_per_run == int(steps)
     assert automatic.poll_interval_seconds == float(poll)
     assert automatic.max_wall_seconds_per_run == float(wall)
+    assert not automatic.enabled
+
+
+@pytest.mark.parametrize("concurrency", ["1", "12", "36"])
+def test_concurrency_boundaries_are_inclusive(concurrency, installation):
+    startup.configure_from_environment(
+        FastAPI(), environ={"SILICON_LLM_AUTO_CONCURRENCY": concurrency})
+    automatic = installation[-1][1]["automatic"]
+    assert automatic.max_concurrency == int(concurrency)
     assert not automatic.enabled
 
 

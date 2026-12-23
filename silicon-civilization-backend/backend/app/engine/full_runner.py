@@ -75,6 +75,12 @@ class ActiveRunner:
     def set_speed(self, speed):
         self.clock.set_speed(speed)
 
+    def set_deliberation(self, frozen):
+        """Freeze/unfreeze ticks for the deliberation window (demo ignores it)."""
+        setter = getattr(self.clock, "set_deliberation_frozen", None)
+        if setter is not None:
+            setter(frozen)
+
     def finish(self):
         if self.clock.status not in (Status.RUNNING, Status.PAUSED):
             raise ValueError("finish requires RUNNING or PAUSED")

@@ -22,7 +22,12 @@ class PolicyBridge:
     Timeout/failure leaves the ordinary code behavior in place.
     """
 
-    def __init__(self, service, *, concurrency=2, per_run=240, timeout=15.0):
+    # The lane ceiling exists so every resident (12 on the full roster) can be
+    # thinking at the same time — it is NOT a throughput optimization. 36 leaves
+    # headroom above the roster; the single-flight key below still caps each
+    # (run_id, agent_id) at one in-flight decision and per_run still bounds the
+    # total billed attempts for the run.
+    def __init__(self, service, *, concurrency=36, per_run=240, timeout=15.0):
         if concurrency < 1 or per_run < 1 or timeout <= 0:
             raise ValueError("invalid policy budgets")
         self.service = service

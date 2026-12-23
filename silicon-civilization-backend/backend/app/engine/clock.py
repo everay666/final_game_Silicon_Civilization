@@ -28,15 +28,40 @@ class FixedClock:
         self.speed = 1.0
         self._last = 0
         self._pending = 0
+        # Deliberation freeze: residents are thinking, so wall time must not become
+        # simulated time. It is independent of PAUSED (that one is a user control)
+        # and it never banks a backlog, so unfreezing cannot burst.
+        self._frozen = False
 
     @property
     def backlog_steps(self) -> int:
+        if self._frozen:
+            return 0
         return self._pending // (2 * TICK_NS)
 
     def _collect(self) -> None:
         now = self._now_ns()
-        self._pending += (now - self._last) * _SPEED_UNITS[self.speed]
+        if not self._frozen:
+            self._pending += (now - self._last) * _SPEED_UNITS[self.speed]
         self._last = now
+
+    @property
+    def deliberation_frozen(self) -> bool:
+        return self._frozen
+
+    def set_deliberation_frozen(self, frozen: bool) -> None:
+        """Stop advancing ticks while the model is deliberating (RUNNING stays).
+
+        Frozen wall time is discarded instead of banked: when the last decision
+        lands the world resumes from exactly where it stopped, with no catch-up
+        burst, which is the whole point of a deliberation window.
+        """
+        frozen = bool(frozen)
+        if frozen == self._frozen:
+            return
+        self._pending = 0
+        self._frozen = frozen
+        self._last = self._now_ns()
 
     def start(self) -> None:
         if self.status != Status.READY:
@@ -72,10 +97,12 @@ class FixedClock:
 
     def finish(self) -> None:
         self._pending = 0
+        self._frozen = False
         self.status = Status.FINISHED
 
     def reset(self) -> None:
         self._pending = 0
+        self._frozen = False
         self.status = Status.READY
         self.speed = 1.0
 
@@ -83,6 +110,8 @@ class FixedClock:
         if self.status != Status.RUNNING:
             return 0
         self._collect()
+        if self._frozen:
+            return 0
         steps = min(self.backlog_steps, self._max_steps)
         self._pending -= steps * (2 * TICK_NS)
         return steps

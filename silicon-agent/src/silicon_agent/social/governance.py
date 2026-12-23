@@ -12,6 +12,16 @@ from .alliance import AlliancePolicy, EPS
 
 QUOTAS = {'food': (2, 4, 6), 'water': (2, 4, 8)}
 
+# Mirror of the backend RULES registry. 'resource' marks a rule that is really a
+# quota amendment (votes recommend by local scarcity); the others have no local
+# preference and are left to the model.
+RULES = {
+    'food_quota': {'choices': (2, 4, 6), 'default': 4, 'resource': 'food'},
+    'water_quota': {'choices': (2, 4, 8), 'default': 4, 'resource': 'water'},
+    'meeting_period': {'choices': (30, 60, 120), 'default': 60, 'resource': None},
+    'vote_rule': {'choices': ('majority', 'two_thirds'), 'default': 'majority', 'resource': None},
+}
+
 
 def expected_quota(obs: AgentObservation, resource: str) -> int | None:
     """Current *local* amount/capacity, not backend threshold's global ratio."""
@@ -80,7 +90,7 @@ class GovernancePolicy:
         prop = alliance.proposal
         if (prop is None or prop.deadline is None or now >= prop.deadline or
                 own.id not in prop.eligible or (alliance.id, prop.id) in self._votes or
-                prop.kind not in ('admit', 'quota', 'expel')):
+                prop.kind not in ('admit', 'quota', 'expel', 'rule')):
             return []
         if prop.kind == 'admit':
             matched = any(app.applicant_id == prop.target_id and
@@ -97,6 +107,23 @@ class GovernancePolicy:
                         bool(self._evidence(obs, prop.target_id)))
             # The projection cannot verify the proposal's exact evidence reference.
             recommendation = 'yes' if safe_yes else 'abstain'
+        elif prop.kind == 'rule':
+            spec = RULES.get(prop.rule)
+            if spec is None or prop.value not in spec['choices']:
+                safe_yes, recommendation = False, 'abstain'
+            elif spec['resource'] is not None:
+                resource = spec['resource']
+                current = alliance.quotas.get(resource)
+                desired = expected_quota(obs, resource)
+                safe_yes = True
+                if desired is None or current is None:
+                    recommendation = 'abstain'
+                else:
+                    before, after = abs(current - desired), abs(prop.value - desired)
+                    recommendation = 'yes' if after < before else 'no' if after > before else 'abstain'
+            else:
+                # meeting_period / vote_rule: no local preference; the model decides.
+                safe_yes, recommendation = True, 'abstain'
         else:
             safe_yes = (prop.resource in QUOTAS and
                         type(prop.quota) is int and prop.quota in QUOTAS[prop.resource])
@@ -142,6 +169,16 @@ class GovernancePolicy:
                          [q for q in QUOTAS[resource] if q != desired])
                 candidates += [dict(action='propose', kind='quota', resource=resource, quota=q)
                                for q in tiers if q is not None and q != current]
+            # Rule sovereignty: only the model proposes non-quota rule changes
+            # (meeting cadence and vote threshold). The code fallback never does,
+            # so these levers belong to the LLM.
+            rules = dict(alliance.rules) if alliance.rules else {}
+            for rule in ('meeting_period', 'vote_rule'):
+                spec = RULES[rule]
+                current = rules.get(rule, spec['default'])
+                if model:
+                    candidates += [dict(action='propose', kind='rule', rule=rule, value=value)
+                                   for value in spec['choices'] if value != current]
         return candidates
 
     def _candidates(self, obs, *, model):

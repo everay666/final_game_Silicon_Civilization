@@ -3,6 +3,7 @@ from copy import deepcopy
 from math import dist
 
 from ..contracts.observation import AgentObservation
+from ..policies.personalities import DEFAULT_PROFILE, PERSONALITY_PROFILE
 
 EPS = 1e-9
 
@@ -61,6 +62,11 @@ class AlliancePolicy:
     def _available(self, obs, key):
         return obs.sim_time + EPS >= self._retry.get(key, -float('inf'))
 
+    def _violation(self, obs, target):
+        """A resident is treated as an offender with a negative trust or evidence."""
+        return (obs.self_state.trust.get(target, 0.0) < 0
+                or any(e.offender_id == target for e in obs.governance.evidence))
+
     def noninstant_allowed(self, obs):
         self.observe(obs)
         own = obs.self_state
@@ -84,23 +90,28 @@ class AlliancePolicy:
         nearby = {a.id: a for a in obs.agents
                   if a.id != own.id and dist(own.position, a.position) <= 3 + EPS}
         live_apps = sorted((a for a in gov.applications if now < a.expires_at), key=lambda a: a.id)
+        profile = PERSONALITY_PROFILE.get(own.personality, DEFAULT_PROFILE)
+        cooperate = profile["cooperate"]
         joins, accepts, applies = [], [], []
         for app in live_apps:
             if app.applicant_id == own.id and app.approved:
                 if own.trust.get(app.target_id, 0.0) < 0:
                     continue
                 if app.alliance_id is None:
-                    target = nearby.get(app.target_id)
-                    legal = target is not None and target.alliance_id is None
+                    # Proximity was checked when the application was filed; the
+                    # join itself must not need the pair to still be co-located.
+                    legal = True
                 else:
                     legal = any(a.alliance_id == app.alliance_id for a in nearby.values())
                 if legal and self._available(obs, ('join', app.target_id)):
                     joins.append({'action': 'join', 'application_id': app.id})
             elif (app.target_id == own.id and app.alliance_id is None and not app.approved
-                  and app.applicant_id in nearby and
-                  nearby[app.applicant_id].alliance_id is None and
-                  own.trust.get(app.applicant_id, 0.0) >= 0 and
-                  self._available(obs, ('accept', app.applicant_id))):
+                  and own.trust.get(app.applicant_id, 0.0) >= 0
+                  and self._available(obs, ('accept', app.applicant_id))):
+                # Answering does not require co-location: the application itself
+                # already required it, and the backend re-checks the hard rules.
+                if cooperate == "clean" and self._violation(obs, app.applicant_id):
+                    continue  # a punisher will not admit a known violator
                 accepts.append({'action': 'accept', 'application_id': app.id})
         if not any(a.applicant_id == own.id for a in live_apps):
             targets = sorted(nearby.values(), key=lambda a: (
@@ -109,6 +120,11 @@ class AlliancePolicy:
                 if (own.trust.get(target.id, 0.0) >= 0 and
                         (target.alliance_id is not None or own.id < target.id) and
                         self._available(obs, ('apply', target.id))):
+                    if cooperate == "secure" and not (
+                            own.hp >= 70 and own.food >= 5 and own.water >= 5):
+                        break  # a selfish resident only allies once safe and stocked
+                    if cooperate == "clean" and self._violation(obs, target.id):
+                        continue  # a punisher never courts a known violator
                     applies.append({'action': 'apply', 'target_id': target.id})
         return tuple(deepcopy(joins + accepts + applies))
 

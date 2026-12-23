@@ -30,7 +30,9 @@ Write-Host "===== 一键启动：硅基文明 =====" -ForegroundColor Cyan
 # 0) 清掉上次残留的模型环境变量，避免旧配置继续捣乱
 foreach ($name in "SILICON_LLM_CONFIG","SILICON_LLM_AUTO_SUBMIT","SILICON_LLM_AUTO_PROFILE",
                   "SILICON_LLM_AUTO_MAX_STEPS","SILICON_LLM_AUTO_POLL_SECONDS",
-                  "SILICON_LLM_AUTO_MAX_WALL_SECONDS") {
+                  "SILICON_LLM_AUTO_MAX_WALL_SECONDS","SILICON_LLM_AUTO_CONCURRENCY",
+                  "SILICON_LLM_AUTO_FALLBACK_STORM","SILICON_LLM_AUTO_EXCLUDE_AGENTS",
+                  "SILICON_LLM_AUTO_COUNCIL_INTERVAL","SILICON_DELIBERATION_MODE") {
     Remove-Item "Env:$name" -ErrorAction SilentlyContinue
 }
 
@@ -85,7 +87,7 @@ provider = "compatible"
 model = "$Model"
 env_key = "SILICON_LLM_API_KEY"
 base_url = "$BaseUrl"
-max_concurrency = 2
+max_concurrency = 6
 max_requests_per_run = 240
 max_output_tokens = 300
 max_input_characters = 12000
@@ -107,9 +109,19 @@ Ok "模型配置有效: $configPath"
 if ($ApiKey) { $env:SILICON_LLM_API_KEY = $ApiKey }
 $env:SILICON_LLM_CONFIG = $configPath
 $env:SILICON_LLM_AUTO_SUBMIT = if ($NoAutoSubmit) { "0" } else { "1" }
-# 每居民 5 模拟秒轮转思考：每局派发上限 240、窗口 3600 秒（覆盖整局 600 秒）
+# 议事节奏：每 30 模拟秒全体居民同步思考一次（唯一自动调用 MML 的途径），
+# 每局 240 次派发上限（20 轮 × 12 人）、窗口 3600 秒（议事+冻结下整局约 15 分钟）。
 $env:SILICON_LLM_AUTO_MAX_STEPS = "240"
 $env:SILICON_LLM_AUTO_MAX_WALL_SECONDS = "3600"
+# 12 车道 = 一轮议事里 12 人各占一条；上游实际并发由 llm.local.toml 的
+# max_concurrency（默认 6）分批发出，避免对窄网关一次打 12 个请求。
+$env:SILICON_LLM_AUTO_CONCURRENCY = "12"
+$env:SILICON_LLM_AUTO_COUNCIL_INTERVAL = "30"
+# 连续 5 次规则兜底就停自动派发（0 关闭）。
+$env:SILICON_LLM_AUTO_FALLBACK_STORM = "5"
+# 议事窗口：有居民在思考时冻结模拟时间，让决策落回它所观察的那个世界；
+# 想恢复实时推进就设 SILICON_DELIBERATION_MODE=off。
+$env:SILICON_DELIBERATION_MODE = "pause"
 if ($NoAutoSubmit) {
     Write-Host "自动提交已关闭（-NoAutoSubmit）；手动 preview/suggest/submit 不受影响"
 } else {

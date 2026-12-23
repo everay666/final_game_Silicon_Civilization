@@ -14,9 +14,9 @@ class SharedBudget:
     no await. Waiting for a slot itself never consumes an SDK attempt.
     """
 
-    def __init__(self, max_concurrency: int = 2, max_attempts_per_run: int = 100):
-        if type(max_concurrency) is not int or not 1 <= max_concurrency <= 2:
-            raise ValueError("max_concurrency must be 1..2")
+    def __init__(self, max_concurrency: int = 36, max_attempts_per_run: int = 100):
+        if type(max_concurrency) is not int or not 1 <= max_concurrency <= 36:
+            raise ValueError("max_concurrency must be 1..36")
         if type(max_attempts_per_run) is not int or not 1 <= max_attempts_per_run <= 240:
             raise ValueError("max_attempts_per_run must be 1..240")
         self.max_concurrency = max_concurrency

@@ -11,7 +11,7 @@ export interface Resident extends Positioned {
   food?: number; water?: number; action?: string; target_id?: string | null; alliance_id?: string | null;
 }
 export interface Resource extends Positioned { kind?: string; amount?: number; capacity?: number }
-export interface Alliance extends JsonRecord { id: string; members?: string[]; quotas?: Record<string, number>; proposal?: JsonRecord | null }
+export interface Alliance extends JsonRecord { id: string; members?: string[]; quotas?: Record<string, number>; rules?: Record<string, unknown>; proposal?: JsonRecord | null }
 export interface BackendSnapshot extends JsonRecord {
   schema_version: '0.2'; run_id: string; seq: number; control_version: number;
   scenario: string; status: string; agents: Resident[];
@@ -19,6 +19,7 @@ export interface BackendSnapshot extends JsonRecord {
   governance?: { mode?: string; alliances?: Alliance[] };
   tick_id?: number; sim_time?: number; width?: number; height?: number; speed?: number;
   seed?: number; quota_mode?: QuotaMode; drought?: boolean; drought_enabled?: boolean; reference_groups?: boolean;
+  deliberation?: Deliberation;
 }
 export interface BackendEvent extends JsonRecord { event_id?: string; run_id?: string; kind?: string; sim_time?: number }
 export interface EventPage { run_id: string; events: BackendEvent[]; next: number | null; latest: number; dropped_events?: number }
@@ -76,6 +77,185 @@ export function mockPayload(action: string, target: string, application: string,
   if ((action === 'accept' || action === 'join') && application) return { action, application_id: application };
   if (action === 'vote' && proposal && (vote === 'yes' || vote === 'no' || vote === 'abstain')) return { action, proposal_id: proposal, vote };
   throw new Error('请明确选择动作及真实目标 / 申请 / 提案 ID；投票还需选择意见');
+}
+// --- Automatic dispatcher concurrency + per-agent effect (read-only observability) ---
+// The backend may omit or evolve these fields: every parser here is defensive and
+// never throws, so a partial/older payload degrades to explicit "not provided".
+export type ModelSource = 'llm' | 'fallback' | 'code' | 'unknown';
+export interface Lanes { busy: number; max: number }
+export interface AutomaticConcurrency { thinking_agent_ids: string[]; lanes: Lanes; excluded_agents: string[] }
+/**
+ * Deliberation window: while a resident is thinking the backend freezes tick
+ * advancement, so the decision lands on the world it was made about. Older
+ * payloads omit the block entirely, which parses as "not provided / not frozen".
+ */
+export interface Deliberation { enabled: boolean; frozen: boolean; stalls: number; stalled_seconds: number }
+export function parseDeliberation(value: unknown): Deliberation {
+  const source = record(value) ? value : {};
+  return {
+    enabled: source.enabled === true,
+    frozen: source.frozen === true,
+    stalls: clampCount(source.stalls),
+    stalled_seconds: optionalNumber(source.stalled_wall_seconds) ?? 0,
+  };
+}
+export interface SourceCounts { llm: number; fallback: number; code: number; unknown: number }
+export interface AgentEffect {
+  agent_id: string; dispatches: number; completed: number;
+  source_counts: SourceCounts;
+  applied: number; rejected: number; discarded: number; diverged_from_fallback: number;
+  last_source: ModelSource; last_action: string | null; last_channel: string | null;
+  last_latency_ms: number | null; thinking: boolean; last_sim_time: number | null;
+  llm_share: number; applied_rate: number;
+}
+export interface PerAgentEffect { run_id: string; lanes: Lanes; agents: AgentEffect[] }
+export interface EffectSummary {
+  dispatches: number; completed: number; applied: number; rejected: number; discarded: number;
+  diverged: number; llm: number; fallback: number; code: number; unknown: number;
+  llm_share: number; applied_rate: number;
+}
+/** Unknown/absent source is reported as 'unknown' instead of being guessed as code. */
+export function normalizeSource(value: unknown): ModelSource {
+  return value === 'llm' || value === 'fallback' || value === 'code' ? value : 'unknown';
+}
+/** Non-negative integer with an upper bound; anything non-finite becomes 0. */
+export function clampCount(value: unknown, max = Number.MAX_SAFE_INTEGER): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(max, Math.floor(value)));
+}
+/** Ratio clamped to [0, 1]; anything non-finite becomes 0. */
+export function clampRatio(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+function optionalNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+function optionalLabel(value: unknown, limit = 120): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text) return null;
+  return text.length > limit ? text.slice(0, limit) : text;
+}
+export function parseIdList(value: unknown, limit = 64): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = []; const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (!id || id.length > 120 || seen.has(id)) continue;
+    seen.add(id); out.push(id);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+/** Lanes from either {busy,max} or the flattened lanes_busy/max_lanes pair. */
+export function parseLanes(value: unknown): Lanes {
+  const source = record(value) ? value : {};
+  const max = clampCount(source.max, 256);
+  const busy = clampCount(source.busy, max > 0 ? max : 256);
+  return { busy, max };
+}
+/**
+ * Reads automatic_detail concurrency. Older payloads only carry thinking_agent_id,
+ * so that single ID is promoted to the list instead of showing "no one thinking".
+ */
+export function normalizeAutomaticConcurrency(detail: unknown): AutomaticConcurrency {
+  const source = record(detail) ? detail : {};
+  const ids = parseIdList(source.thinking_agent_ids);
+  const legacy = optionalLabel(source.thinking_agent_id);
+  const max = clampCount(source.max_lanes, 256);
+  const busy = clampCount(source.lanes_busy, max > 0 ? max : 256);
+  return {
+    thinking_agent_ids: ids.length > 0 ? ids : legacy ? [legacy] : [],
+    lanes: { busy, max },
+    excluded_agents: parseIdList(source.excluded_agents),
+  };
+}
+export function emptyPerAgentEffect(): PerAgentEffect { return { run_id: '', lanes: { busy: 0, max: 0 }, agents: [] }; }
+export function parseAgentEffect(value: unknown): AgentEffect | null {
+  if (!record(value)) return null;
+  const agent_id = optionalLabel(value.agent_id);
+  if (!agent_id) return null;
+  const counts: JsonRecord = record(value.source_counts) ? value.source_counts : {};
+  const source_counts: SourceCounts = {
+    llm: clampCount(counts.llm), fallback: clampCount(counts.fallback),
+    code: clampCount(counts.code), unknown: clampCount(counts.unknown),
+  };
+  const dispatches = clampCount(value.dispatches);
+  const applied = clampCount(value.applied);
+  const counted = source_counts.llm + source_counts.fallback + source_counts.code + source_counts.unknown;
+  // Prefer backend shares; otherwise derive from counters, never inventing a rate.
+  const llm_share = value.llm_share === undefined ? counted > 0 ? source_counts.llm / counted : 0 : clampRatio(value.llm_share);
+  const applied_rate = value.applied_rate === undefined ? dispatches > 0 ? applied / dispatches : 0 : clampRatio(value.applied_rate);
+  return {
+    agent_id, dispatches, completed: clampCount(value.completed), source_counts, applied,
+    rejected: clampCount(value.rejected), discarded: clampCount(value.discarded),
+    diverged_from_fallback: clampCount(value.diverged_from_fallback),
+    last_source: normalizeSource(value.last_source),
+    last_action: optionalLabel(value.last_action), last_channel: optionalLabel(value.last_channel),
+    last_latency_ms: optionalNumber(value.last_latency_ms), thinking: value.thinking === true,
+    last_sim_time: optionalNumber(value.last_sim_time), llm_share, applied_rate,
+  };
+}
+/** Tolerant parser: duplicates keep the last row, order is dispatch-desc then ID. */
+export function parsePerAgentEffect(value: unknown): PerAgentEffect {
+  if (!record(value)) return emptyPerAgentEffect();
+  const raw = Array.isArray(value.agents) ? value.agents : [];
+  const byId = new Map<string, AgentEffect>();
+  for (const item of raw) { const row = parseAgentEffect(item); if (row) byId.set(row.agent_id, row); }
+  const agents = [...byId.values()].sort((a, b) => b.dispatches - a.dispatches || a.agent_id.localeCompare(b.agent_id));
+  return { run_id: typeof value.run_id === 'string' ? value.run_id : '', lanes: parseLanes(value.lanes), agents };
+}
+/** Read-only totals for the panel header; missing input yields zeros. */
+export function summarizeEffects(report: PerAgentEffect | null | undefined): EffectSummary {
+  const summary: EffectSummary = { dispatches: 0, completed: 0, applied: 0, rejected: 0, discarded: 0, diverged: 0, llm: 0, fallback: 0, code: 0, unknown: 0, llm_share: 0, applied_rate: 0 };
+  for (const row of report?.agents ?? []) {
+    summary.dispatches += row.dispatches; summary.completed += row.completed;
+    summary.applied += row.applied; summary.rejected += row.rejected; summary.discarded += row.discarded;
+    summary.diverged += row.diverged_from_fallback;
+    summary.llm += row.source_counts.llm; summary.fallback += row.source_counts.fallback;
+    summary.code += row.source_counts.code; summary.unknown += row.source_counts.unknown;
+  }
+  const counted = summary.llm + summary.fallback + summary.code + summary.unknown;
+  summary.llm_share = counted > 0 ? summary.llm / counted : 0;
+  summary.applied_rate = summary.dispatches > 0 ? summary.applied / summary.dispatches : 0;
+  return summary;
+}
+// --- Gateway response format negotiation (model settings) ---
+// 'text' means "do not send response_format": most OpenAI-compatible gateways either
+// reject the field (500/400) or break streaming, so it is the safe default.
+export type ResponseFormat = 'text' | 'json_object';
+export interface ResponseFormatOption { value: ResponseFormat; label: string; hint: string }
+export const responseFormatOptions: ResponseFormatOption[] = [
+  { value: 'text', label: '纯文本 JSON（兼容多数网关，默认）', hint: '不发送 response_format 字段，由模型在纯文本里输出 JSON' },
+  { value: 'json_object', label: 'json_object（仅官方 OpenAI 等支持方）', hint: '发送 response_format={"type":"json_object"}；网关不支持时会 500/400' },
+];
+/** Only an explicit json_object opts in; anything missing/unexpected falls back to text. */
+export function normalizeResponseFormat(value: unknown): ResponseFormat {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'json_object' ? 'json_object' : 'text';
+}
+export interface ModelSettingsUpdate {
+  driver?: string; provider?: string; model?: string; base_url?: string; api_key?: string;
+  response_format?: ResponseFormat;
+}
+/**
+ * Builds the POST /model-settings body: blank text fields are omitted (never blanking
+ * stored values), the API key is only sent when typed, and the response format is always
+ * submitted so switching back to text is persisted too.
+ */
+export function settingsPayload(draft: { driver?: string; provider?: string; model?: string; base_url?: string; api_key?: string; response_format?: unknown }): ModelSettingsUpdate {
+  const body: ModelSettingsUpdate = {};
+  if (draft.driver) body.driver = draft.driver;
+  const provider = typeof draft.provider === 'string' ? draft.provider.trim() : '';
+  const model = typeof draft.model === 'string' ? draft.model.trim() : '';
+  const baseUrl = typeof draft.base_url === 'string' ? draft.base_url.trim() : '';
+  if (provider) body.provider = provider;
+  if (model) body.model = model;
+  if (baseUrl) body.base_url = baseUrl;
+  if (draft.api_key) body.api_key = draft.api_key;
+  body.response_format = normalizeResponseFormat(draft.response_format);
+  return body;
 }
 export function eligibleReason(snapshot: BackendSnapshot): string | null {
   if (snapshot.scenario !== 'full') return '仅完整 full 场景可手动验收';
